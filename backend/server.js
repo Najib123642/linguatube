@@ -175,6 +175,19 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+/* ──────────────────────────────────────────────
+   Serve frontend build in production
+   ────────────────────────────────────────────── */
+
+const frontendDist = path.join(__dirname, "..", "frontend", "dist");
+if (fs.existsSync(frontendDist)) {
+  app.use(express.static(frontendDist));
+  app.get("*", (_req, res) => {
+    res.sendFile(path.join(frontendDist, "index.html"));
+  });
+  console.log("Serving frontend from", frontendDist);
+}
+
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
 });
