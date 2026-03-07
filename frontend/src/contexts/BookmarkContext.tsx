@@ -1,0 +1,85 @@
+import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
+import type { Bookmark } from "../types";
+
+interface BookmarkContextValue {
+  bookmarks: Bookmark[];
+  addBookmark: (b: Bookmark) => void;
+  removeBookmark: (word: string, videoId: string) => void;
+  isBookmarked: (word: string, videoId: string) => boolean;
+  clearAll: () => void;
+  exportBookmarks: () => void;
+}
+
+const STORAGE_KEY = "linguatube_bookmarks";
+
+function loadBookmarks(): Bookmark[] {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+const BookmarkContext = createContext<BookmarkContextValue>({
+  bookmarks: [],
+  addBookmark: () => {},
+  removeBookmark: () => {},
+  isBookmarked: () => false,
+  clearAll: () => {},
+  exportBookmarks: () => {},
+});
+
+export function BookmarkProvider({ children }: { children: ReactNode }) {
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>(loadBookmarks);
+
+  const save = (bks: Bookmark[]) => {
+    setBookmarks(bks);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(bks));
+  };
+
+  const addBookmark = useCallback((b: Bookmark) => {
+    setBookmarks((prev) => {
+      if (prev.some((x) => x.word === b.word && x.videoId === b.videoId)) return prev;
+      const next = [...prev, b];
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const removeBookmark = useCallback((word: string, videoId: string) => {
+    setBookmarks((prev) => {
+      const next = prev.filter((x) => !(x.word === word && x.videoId === videoId));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const isBookmarked = useCallback(
+    (word: string, videoId: string) => bookmarks.some((x) => x.word === word && x.videoId === videoId),
+    [bookmarks]
+  );
+
+  const clearAll = useCallback(() => save([]), []);
+
+  const exportBookmarks = useCallback(() => {
+    const lines = bookmarks.map(
+      (b) => `${b.word}\t${b.translation}\t${b.targetLang}\t${new Date(b.timestamp).toLocaleDateString()}`
+    );
+    const text = "Word\tTranslation\tLanguage\tDate\n" + lines.join("\n");
+    const blob = new Blob([text], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "linguatube-bookmarks.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [bookmarks]);
+
+  return (
+    <BookmarkContext.Provider value={{ bookmarks, addBookmark, removeBookmark, isBookmarked, clearAll, exportBookmarks }}>
+      {children}
+    </BookmarkContext.Provider>
+  );
+}
+
+export const useBookmarks = () => useContext(BookmarkContext);

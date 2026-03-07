@@ -1,0 +1,161 @@
+import { useEffect, useRef, useCallback, useState } from "react";
+import type { TranscriptItem } from "../types";
+import { TRANSLATION_LANGS } from "../types";
+import { useI18n } from "../contexts/I18nContext";
+import { formatTime, findActiveSegment, findActiveWord } from "../utils";
+import TranscriptWord from "./TranscriptWord";
+
+interface Props {
+  transcript: TranscriptItem[];
+  currentTime: number;
+  isPlaying: boolean;
+  onSeek: (time: number) => void;
+  targetLang: string;
+  onTargetLangChange: (lang: string) => void;
+  videoId: string;
+  totalWords: number;
+  syncOffset: number;
+}
+
+export default function TranscriptPanel({
+  transcript,
+  currentTime,
+  isPlaying,
+  onSeek,
+  targetLang,
+  onTargetLangChange,
+  videoId,
+  totalWords,
+  syncOffset,
+}: Props) {
+  const { t } = useI18n();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const activeLineRef = useRef<HTMLDivElement>(null);
+  const frozenIndexRef = useRef(-1);
+  const [showScrollTop, setShowScrollTop] = useState(false);
+
+  const computedIndex = findActiveSegment(transcript, currentTime, syncOffset);
+
+  const activeIndex = (() => {
+    if (isPlaying) {
+      if (computedIndex >= 0) frozenIndexRef.current = computedIndex;
+      return computedIndex;
+    }
+    return frozenIndexRef.current;
+  })();
+
+  useEffect(() => {
+    if (activeLineRef.current && bodyRef.current) {
+      const container = bodyRef.current;
+      const line = activeLineRef.current;
+      const cRect = container.getBoundingClientRect();
+      const lRect = line.getBoundingClientRect();
+      if (lRect.top < cRect.top || lRect.bottom > cRect.bottom) {
+        line.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }, [activeIndex]);
+
+  const handleLineClick = useCallback(
+    (start: number) => {
+      onSeek(start);
+    },
+    [onSeek],
+  );
+
+  const handleLangChange = useCallback(
+    (e: React.ChangeEvent<HTMLSelectElement>) => {
+      onTargetLangChange(e.target.value);
+    },
+    [onTargetLangChange],
+  );
+
+  const handleScroll = useCallback(() => {
+    if (bodyRef.current) {
+      setShowScrollTop(bodyRef.current.scrollTop > 200);
+    }
+  }, []);
+
+  const scrollToTop = useCallback(() => {
+    bodyRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  return (
+    <section className="transcript-panel" aria-label={t.transcript}>
+      <div className="transcript-panel__header">
+        <span className="transcript-panel__title">{t.transcript}</span>
+        <div className="transcript-panel__header-right">
+          <span className="transcript-panel__badge">{totalWords} {t.words}</span>
+          <select
+            className="transcript-panel__lang-select"
+            value={targetLang}
+            onChange={handleLangChange}
+            aria-label="Target language"
+          >
+            {TRANSLATION_LANGS.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.labelNative}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="transcript-panel__body" ref={bodyRef} onScroll={handleScroll}>
+        {transcript.map((item, i) => {
+          const isActive = i === activeIndex;
+          const words = item.text.split(/\s+/).filter(Boolean);
+          const activeWordIdx = isActive && isPlaying
+            ? findActiveWord(words.length, item.start, item.duration, currentTime, syncOffset)
+            : -1;
+
+          return (
+            <div
+              key={i}
+              ref={isActive ? activeLineRef : undefined}
+              className={`transcript-line${isActive ? " transcript-line--active" : ""}`}
+              onClick={() => handleLineClick(item.start)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  handleLineClick(item.start);
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              aria-current={isActive ? "true" : undefined}
+            >
+              <span className="transcript-line__time">
+                {formatTime(item.start)}
+              </span>
+              <span className="transcript-line__text">
+                {words.map((word, wi) => (
+                  <TranscriptWord
+                    key={wi}
+                    word={word}
+                    isActive={wi === activeWordIdx}
+                    targetLang={targetLang}
+                    videoId={videoId}
+                    videoTime={item.start}
+                  />
+                ))}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      {showScrollTop && (
+        <button
+          className="scroll-top-btn"
+          onClick={scrollToTop}
+          aria-label={t.scrollToTop}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="18 15 12 9 6 15" />
+          </svg>
+        </button>
+      )}
+    </section>
+  );
+}

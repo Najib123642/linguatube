@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "https://linguatube-backend.onrender.com/api/$1" },
+    { "source": "/yt-proxy/(.*)", "destination": "https://linguatube-backend.onrender.com/api/yt-proxy/$1" }
+  ]
+}

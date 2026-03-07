@@ -1,0 +1,165 @@
+import { useEffect, useRef, useCallback } from "react";
+import { useBookmarks } from "../contexts/BookmarkContext";
+import { useI18n } from "../contexts/I18nContext";
+import { formatTime } from "../utils";
+
+interface Props {
+  isOpen: boolean;
+  onClose: () => void;
+  onSeek: (time: number) => void;
+  videoId: string | null;
+}
+
+export default function BookmarkPanel({
+  isOpen,
+  onClose,
+  onSeek,
+  videoId,
+}: Props) {
+  const { bookmarks, removeBookmark, exportBookmarks } = useBookmarks();
+  const { t } = useI18n();
+  const panelRef = useRef<HTMLElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const filteredBookmarks = videoId
+    ? bookmarks.filter((b) => b.videoId === videoId)
+    : bookmarks;
+
+  // Focus trap + Escape key
+  useEffect(() => {
+    if (!isOpen) return;
+
+    previousFocusRef.current = document.activeElement as HTMLElement;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+
+      if (e.key === "Tab" && panelRef.current) {
+        const focusable = panelRef.current.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length === 0) return;
+
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+
+    // Focus the close button after a frame so the panel is rendered
+    requestAnimationFrame(() => {
+      const closeBtn = panelRef.current?.querySelector<HTMLElement>(".bookmark-sheet__close");
+      closeBtn?.focus();
+    });
+
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previousFocusRef.current?.focus();
+    };
+  }, [isOpen, onClose]);
+
+  const handleSeek = useCallback(
+    (time: number) => {
+      onSeek(time);
+    },
+    [onSeek],
+  );
+
+  if (!isOpen) return null;
+
+  return (
+    <>
+      <div
+        className="bookmark-sheet__overlay"
+        onClick={onClose}
+        role="presentation"
+      />
+      <aside
+        ref={panelRef}
+        className="bookmark-sheet"
+        role="dialog"
+        aria-label={t.bookmarks}
+        aria-modal="true"
+      >
+        <div className="bookmark-sheet__handle" />
+
+        <div className="bookmark-sheet__header">
+          <h2 className="bookmark-sheet__title">{t.bookmarks}</h2>
+          <div className="bookmark-sheet__header-right">
+            {bookmarks.length > 0 && (
+              <button
+                className="bookmark-sheet__export"
+                onClick={exportBookmarks}
+                aria-label={t.exportBookmarks}
+              >
+                {t.exportBookmarks} {"\u2193"}
+              </button>
+            )}
+            <button
+              className="bookmark-sheet__close"
+              onClick={onClose}
+              aria-label="Close"
+            >
+              {"\u2715"}
+            </button>
+          </div>
+        </div>
+
+        <div className="bookmark-sheet__list">
+          {filteredBookmarks.length === 0 ? (
+            <div className="bookmark-sheet__empty">
+              <div className="bookmark-sheet__empty-icon" aria-hidden="true">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+                </svg>
+              </div>
+              <div className="bookmark-sheet__empty-title">
+                {t.noBookmarks}
+              </div>
+            </div>
+          ) : (
+            filteredBookmarks.map((b) => (
+              <div
+                key={`${b.word}-${b.timestamp}`}
+                className="bookmark-sheet__card"
+              >
+                <div className="bookmark-sheet__word-info">
+                  <div className="bookmark-sheet__word">{b.word}</div>
+                  <div className="bookmark-sheet__translation">
+                    {b.translation}
+                  </div>
+                </div>
+                <button
+                  className="bookmark-sheet__time"
+                  onClick={() => handleSeek(b.videoTime)}
+                  aria-label={`Seek to ${formatTime(b.videoTime)}`}
+                >
+                  {formatTime(b.videoTime)}
+                </button>
+                <button
+                  className="bookmark-sheet__delete"
+                  onClick={() => removeBookmark(b.word, b.videoId)}
+                  aria-label={`${t.delete} ${b.word}`}
+                >
+                  {"\u2715"}
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </aside>
+    </>
+  );
+}
