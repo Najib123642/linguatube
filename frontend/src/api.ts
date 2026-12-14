@@ -87,3 +87,15 @@ export async function translateWord(
   translationCache.set(key, result);
   return result;
 }
+
+export async function translateLines(lines: string[], targetLang: string): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/translate-batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lines, targetLang }),
+    signal: AbortSignal.timeout(40000),
+  });
+  if (!res.ok) throw new Error("Translation failed");
+  const data = await res.json();
+  return data.translations as string[];
+}

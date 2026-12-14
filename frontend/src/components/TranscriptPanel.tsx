@@ -15,6 +15,9 @@ interface Props {
   videoId: string;
   totalWords: number;
   syncOffset: number;
+  lineTranslations: string[];
+  showTranslation: boolean;
+  onToggleTranslation: () => void;
 }
 
 export default function TranscriptPanel({
@@ -27,6 +30,9 @@ export default function TranscriptPanel({
   videoId,
   totalWords,
   syncOffset,
+  lineTranslations,
+  showTranslation,
+  onToggleTranslation,
 }: Props) {
   const { t } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -86,6 +92,13 @@ export default function TranscriptPanel({
         <span className="transcript-panel__title">{t.transcript}</span>
         <div className="transcript-panel__header-right">
           <span className="transcript-panel__badge">{totalWords} {t.words}</span>
+          <button
+            className={`transcript-panel__toggle${showTranslation ? " transcript-panel__toggle--on" : ""}`}
+            onClick={onToggleTranslation}
+            aria-pressed={showTranslation}
+          >
+            {t.lineTranslation}
+          </button>
           <select
             className="transcript-panel__lang-select"
             value={targetLang}
@@ -139,6 +152,9 @@ export default function TranscriptPanel({
                     videoTime={item.start}
                   />
                 ))}
+                {showTranslation && lineTranslations[i] && (
+                  <span className="transcript-line__tr" dir="auto">{lineTranslations[i]}</span>
+                )}
               </span>
             </div>
           );

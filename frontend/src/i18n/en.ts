@@ -61,7 +61,7 @@ const en = {
   pickVideo: "Pick a video from your gallery",
   emptyGallery: "or pick a video from your gallery.",
   genTitle: "Generate subtitles automatically",
-  genHint: "Made on your own device with Whisper: free, and the video is never uploaded. The first time it downloads a model (about 80 MB). English speech only.",
+  genHint: "Made on your own device with Whisper: free, and the video is never uploaded. The first time it downloads a model (40-80 MB). English speech only.",
   genButton: "Generate subtitles",
   genDecoding: "Reading the video's audio...",
   genDownloading: "Downloading model",
@@ -82,5 +82,11 @@ const en = {
   errNoCaptions: "This video has no captions.",
   errUnavailable: "The video is unavailable or private.",
   errNetwork: "Check your internet connection.",
+  lineTranslation: "Translate lines",
+  genQuality: "Quality",
+  genFast: "Fast (small model, ~40 MB)",
+  genAccurate: "Accurate (~80 MB, slower)",
+  genKeepOpen: "Keep this screen open until it finishes. Short videos work best.",
+  pickVideoBig: "Pick a video from gallery",
 };
 export default en;

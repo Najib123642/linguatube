@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
-import type { WhisperState } from "../useWhisper";
+import { defaultQuality, type WhisperQuality, type WhisperState } from "../useWhisper";
 
 interface Props {
   /** "local": file from gallery, can be transcribed. "youtube": caption fetch failed/loading. */
@@ -9,7 +9,7 @@ interface Props {
   /** Error key/message for the YouTube fetch (already user-facing). */
   fetchError: string | null;
   whisper: WhisperState;
-  onGenerate: () => void;
+  onGenerate: (quality: WhisperQuality) => void;
   onCancel: () => void;
   onImportText: (text: string) => boolean;
   onImportFile: (file: File) => Promise<boolean>;
@@ -28,6 +28,7 @@ export default function TranscriptHelper({
   const { t } = useI18n();
   const [pasted, setPasted] = useState("");
   const [importError, setImportError] = useState(false);
+  const [quality, setQuality] = useState<WhisperQuality>(defaultQuality);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const busy = whisper.phase !== "idle" && whisper.phase !== "error";
@@ -84,14 +85,30 @@ export default function TranscriptHelper({
                 {whisper.phase === "downloading" && `${t.genDownloading} ${pct}%`}
                 {whisper.phase === "transcribing" && `${t.genTranscribing} ${pct}%`}
               </div>
+              <div className="transcript-helper__hint">{t.genKeepOpen}</div>
               <button className="transcript-helper__btn transcript-helper__btn--ghost" onClick={onCancel}>
                 {t.cancel}
               </button>
             </>
           ) : (
-            <button className="transcript-helper__btn" onClick={onGenerate}>
-              {t.genButton}
-            </button>
+            <>
+              <div className="transcript-helper__row" role="radiogroup" aria-label={t.genQuality}>
+                {(["fast", "accurate"] as const).map((q) => (
+                  <button
+                    key={q}
+                    role="radio"
+                    aria-checked={quality === q}
+                    className={`transcript-helper__chip${quality === q ? " transcript-helper__chip--on" : ""}`}
+                    onClick={() => setQuality(q)}
+                  >
+                    {q === "fast" ? t.genFast : t.genAccurate}
+                  </button>
+                ))}
+              </div>
+              <button className="transcript-helper__btn" onClick={() => onGenerate(quality)}>
+                {t.genButton}
+              </button>
+            </>
           )}
 
           {kind === "local" && fetchError && (

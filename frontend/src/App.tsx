@@ -3,7 +3,9 @@ import "./App.css";
 import { extractVideoId } from "./utils";
 import { fetchTranscript, TranscriptError } from "./api";
 import { parseTranscriptText } from "./subtitles";
-import { useWhisper } from "./useWhisper";
+import { useWhisper, type WhisperQuality } from "./useWhisper";
+import { useLineTranslations } from "./useLineTranslations";
+import SubtitleBar from "./components/SubtitleBar";
 import type { TranscriptItem } from "./types";
 import { useI18n } from "./contexts/I18nContext";
 import VideoPlayer from "./components/VideoPlayer";
@@ -72,6 +74,16 @@ function App() {
   const [showOnboarding, setShowOnboarding] = useState(
     () => !localStorage.getItem("linguatube_visited")
   );
+
+  const [showLineTr, setShowLineTr] = useState(
+    () => localStorage.getItem("linguatube_line_tr") !== "0",
+  );
+  const toggleLineTr = useCallback(() => {
+    setShowLineTr((v) => {
+      try { localStorage.setItem("linguatube_line_tr", v ? "0" : "1"); } catch { /* ignore */ }
+      return !v;
+    });
+  }, []);
 
   const handleSyncOffsetChange = useCallback((delta: number) => {
     setSyncOffset((prev) => {
@@ -178,11 +190,11 @@ function App() {
     [cancelWhisper, releaseLocal, resetPlayback],
   );
 
-  const handleGenerate = useCallback(() => {
+  const handleGenerate = useCallback((quality: WhisperQuality) => {
     if (!localFile) return;
     if (localFile.size > MAX_LOCAL_BYTES) { setFetchError(t.genTooBig); return; }
     setFetchError(null);
-    startWhisper(localFile);
+    startWhisper(localFile, quality);
   }, [localFile, startWhisper, t.genTooBig]);
 
   const handleImportText = useCallback(
@@ -226,6 +238,8 @@ function App() {
     if (tab === "bookmarks") setBookmarksOpen(true);
     if (tab === "quiz") setQuizOpen(true);
   }, []);
+
+  const lineTranslations = useLineTranslations(videoId, transcript, targetLang, showLineTr);
 
   const totalWords = transcript.reduce(
     (sum, item) => sum + item.text.split(/\s+/).filter(Boolean).length, 0
@@ -289,6 +303,9 @@ function App() {
           <div className="empty-state__icon" aria-hidden="true">&#9658;</div>
           <h1 className="empty-state__title">{t.appName}</h1>
           <p className="empty-state__subtitle">{t.emptyState} {t.emptyGallery}</p>
+          <button className="empty-state__btn" onClick={() => fileInputRef.current?.click()}>
+            {t.pickVideoBig}
+          </button>
         </div>
       )}
 
@@ -349,6 +366,15 @@ function App() {
                   />
                 )}
               </div>
+              {transcript.length > 0 && (
+                <SubtitleBar
+                  transcript={transcript}
+                  currentTime={currentTime}
+                  syncOffset={syncOffset}
+                  translations={lineTranslations}
+                  showTranslation={showLineTr}
+                />
+              )}
             </section>
 
             {transcript.length > 0 ? (
@@ -362,6 +388,9 @@ function App() {
                 videoId={videoId}
                 totalWords={totalWords}
                 syncOffset={syncOffset}
+                lineTranslations={lineTranslations}
+                showTranslation={showLineTr}
+                onToggleTranslation={toggleLineTr}
               />
             ) : (
               <TranscriptHelper

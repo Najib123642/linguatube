@@ -4,17 +4,18 @@ import type { TranscriptItem } from "./types";
 
 env.allowLocalModels = false;
 
-const MODEL = "Xenova/whisper-base.en";
 const SAMPLE_RATE = 16000;
 const SUPER_CHUNK_S = 120; // progress granularity; the pipeline does its own 30s windows inside
 
-type InMsg = { type: "transcribe"; audio: Float32Array } | { type: "cancel" };
+type InMsg = { type: "transcribe"; audio: Float32Array; model: string } | { type: "cancel" };
 
 let asr: any = null;
+let asrModel = "";
 
-async function getAsr() {
-  if (asr) return asr;
-  asr = await pipeline("automatic-speech-recognition", MODEL, {
+async function getAsr(model: string) {
+  if (asr && asrModel === model) return asr;
+  asrModel = model;
+  asr = await pipeline("automatic-speech-recognition", model, {
     dtype: "q8",
     device: "wasm",
     progress_callback: (p: any) => {
@@ -31,7 +32,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
   const audio = e.data.audio;
   try {
     self.postMessage({ type: "download", progress: 0 });
-    const transcriber = await getAsr();
+    const transcriber = await getAsr(e.data.model);
     self.postMessage({ type: "progress", progress: 0 });
 
     const items: TranscriptItem[] = [];
