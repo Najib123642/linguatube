@@ -99,3 +99,16 @@ export async function translateLines(lines: string[], targetLang: string): Promi
   const data = await res.json();
   return data.translations as string[];
 }
+
+const sentenceCache = new Map<string, string>();
+
+/** Translate one sentence on demand (cached). */
+export async function translateSentence(text: string, targetLang: string): Promise<string> {
+  const key = `${targetLang}:${text}`;
+  const hit = sentenceCache.get(key);
+  if (hit) return hit;
+  const [translated] = await translateLines([text], targetLang);
+  if (!translated) throw new Error("Translation failed");
+  sentenceCache.set(key, translated);
+  return translated;
+}

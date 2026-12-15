@@ -7,6 +7,7 @@ interface Props {
 
 const TABS = [
   { id: "home", labelKey: "home" as const },
+  { id: "library", labelKey: "library" as const },
   { id: "bookmarks", labelKey: "bookmarks" as const },
   { id: "quiz", labelKey: "quizMe" as const },
 ];
@@ -18,6 +19,14 @@ function TabIcon({ id, active }: { id: string; active: boolean }) {
     return (
       <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke={stroke} strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M1 6.5L8 1l7 5.5V15H10v-4H6v4H1z" />
+      </svg>
+    );
+  }
+  if (id === "library") {
+    return (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill={active ? "currentColor" : "none"} stroke={stroke} strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M3 9h18M8 4v5M16 4v5" />
       </svg>
     );
   }

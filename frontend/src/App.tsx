@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import "./App.css";
 import { extractVideoId } from "./utils";
 import { fetchTranscript, TranscriptError } from "./api";
@@ -7,6 +7,13 @@ import { useWhisper, type WhisperQuality } from "./useWhisper";
 import { useLineTranslations } from "./useLineTranslations";
 import SubtitleBar from "./components/SubtitleBar";
 import type { TranscriptItem } from "./types";
+import { useBookmarks } from "./contexts/BookmarkContext";
+import { saveVideo, loadVideo } from "./videoStore";
+import {
+  type LibraryEntry, recoverEntries, loadLibrary, upsertEntry, deleteEverywhere, isLocalId, isDefaultTitle,
+  youtubeThumb, fetchYouTubeTitle, makeThumbnail, loadCachedTranscript, saveCachedTranscript,
+} from "./library";
+import Library from "./components/Library";
 import { useI18n } from "./contexts/I18nContext";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
@@ -24,24 +31,6 @@ import Onboarding from "./components/Onboarding";
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const MAX_LOCAL_BYTES = 300 * 1024 * 1024;
 
-function loadCachedTranscript(id: string): TranscriptItem[] | null {
-  try {
-    const raw = localStorage.getItem(`linguatube_tr_${id}`);
-    const parsed = raw ? JSON.parse(raw) : null;
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveCachedTranscript(id: string, items: TranscriptItem[]) {
-  try {
-    localStorage.setItem(`linguatube_tr_${id}`, JSON.stringify(items));
-  } catch {
-    /* storage full or unavailable: not critical */
-  }
-}
-
 function App() {
   const { t } = useI18n();
 
@@ -56,6 +45,10 @@ function App() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [localFile, setLocalFile] = useState<File | null>(null);
+  const { bookmarks, removeByVideo } = useBookmarks();
+  const [library, setLibrary] = useState<LibraryEntry[]>(() => recoverEntries(bookmarks.map((b) => b.videoId)));
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const attachIdRef = useRef<string | null>(null);
   const lastTimeRef = useRef(-1);
   const loadToken = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -138,46 +131,48 @@ function App() {
     [t],
   );
 
-  const handleLoad = useCallback(async () => {
+  const openYouTube = useCallback(
+    async (id: string) => {
+      const token = ++loadToken.current;
+      cancelWhisper();
+      releaseLocal();
+      resetPlayback();
+      setError(null);
+      setFetchError(null);
+
+      // The video always opens; the transcript loads separately.
+      setVideoId(id);
+      const cached = loadCachedTranscript(id);
+      if (cached) { setTranscript(cached); setLoading(false); return; }
+
+      setTranscript([]);
+      setLoading(true);
+      try {
+        const data = await fetchTranscript(id);
+        if (token === loadToken.current) setTranscript(data);
+      } catch (err) {
+        if (token === loadToken.current) {
+          setFetchError(errorText(err instanceof TranscriptError ? err.code : "blocked"));
+        }
+      } finally {
+        if (token === loadToken.current) setLoading(false);
+      }
+    },
+    [cancelWhisper, releaseLocal, resetPlayback, errorText],
+  );
+
+  const handleLoad = useCallback(() => {
     const id = extractVideoId(url);
     if (!id) { setError(t.invalidUrl); return; }
-    const token = ++loadToken.current;
-    cancelWhisper();
-    releaseLocal();
-    resetPlayback();
-    setError(null);
-    setFetchError(null);
+    openYouTube(id);
+  }, [url, t.invalidUrl, openYouTube]);
 
-    // The video always opens; the transcript loads separately.
-    setVideoId(id);
-    const cached = loadCachedTranscript(id);
-    if (cached) { setTranscript(cached); setLoading(false); return; }
-
-    setTranscript([]);
-    setLoading(true);
-    try {
-      const data = await fetchTranscript(id);
-      if (token === loadToken.current) setTranscript(data);
-    } catch (err) {
-      if (token === loadToken.current) {
-        setFetchError(errorText(err instanceof TranscriptError ? err.code : "blocked"));
-      }
-    } finally {
-      if (token === loadToken.current) setLoading(false);
-    }
-  }, [url, t.invalidUrl, cancelWhisper, releaseLocal, resetPlayback, errorText]);
-
-  const handleFilePick = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file) return;
+  const startLocal = useCallback(
+    (file: File, id: string) => {
       loadToken.current++;
       cancelWhisper();
       releaseLocal();
       resetPlayback();
-
-      const id = `local:${file.name}:${file.size}:${file.lastModified}`;
       setLocalUrl(URL.createObjectURL(file));
       setLocalFile(file);
       setVideoId(id);
@@ -189,6 +184,127 @@ function App() {
     },
     [cancelWhisper, releaseLocal, resetPlayback],
   );
+
+  const openPicker = useCallback(() => {
+    attachIdRef.current = null;
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleFilePick = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      const attachId = attachIdRef.current;
+      attachIdRef.current = null;
+      if (!file) return;
+      startLocal(file, attachId ?? `local:${file.name}:${file.size}:${file.lastModified}`);
+    },
+    [startLocal],
+  );
+
+  const closeVideo = useCallback(() => {
+    loadToken.current++;
+    cancelWhisper();
+    releaseLocal();
+    resetPlayback();
+    setVideoId(null);
+    setTranscript([]);
+    setFetchError(null);
+    setLoading(false);
+    setUrl("");
+  }, [cancelWhisper, releaseLocal, resetPlayback]);
+
+  const closeLibrary = useCallback(() => {
+    setLibraryOpen(false);
+    setMobileTab("home");
+  }, []);
+
+  const handleOpenEntry = useCallback(
+    async (entry: LibraryEntry) => {
+      if (entry.kind === "youtube") {
+        closeLibrary();
+        openYouTube(entry.id);
+        return;
+      }
+      if (!entry.hasVideo) {
+        // file picker must open inside the tap, so no await before it
+        closeLibrary();
+        attachIdRef.current = entry.id;
+        fileInputRef.current?.click();
+        return;
+      }
+      const file = await loadVideo(entry.id);
+      closeLibrary();
+      if (file) {
+        startLocal(file, entry.id);
+      } else {
+        setLibrary(upsertEntry({ id: entry.id, kind: "local", hasVideo: false, sizeBytes: undefined }));
+        setError(t.libFileMissing);
+      }
+    },
+    [closeLibrary, openYouTube, startLocal, t.libFileMissing],
+  );
+
+  const handleDeleteEntry = useCallback(
+    async (id: string) => {
+      if (videoIdRef.current === id) closeVideo();
+      const list = await deleteEverywhere(id);
+      removeByVideo(id);
+      setLibrary(list);
+    },
+    [closeVideo, removeByVideo],
+  );
+
+  const handleDeleteAll = useCallback(async () => {
+    closeVideo();
+    let list = loadLibrary();
+    for (const e of list) {
+      list = await deleteEverywhere(e.id);
+      removeByVideo(e.id);
+    }
+    setLibrary(list);
+  }, [closeVideo, removeByVideo]);
+
+  // If the file dialog is dismissed, forget which library entry we wanted to attach to.
+  useEffect(() => {
+    const el = fileInputRef.current;
+    const onCancel = () => { attachIdRef.current = null; };
+    el?.addEventListener("cancel", onCancel);
+    return () => el?.removeEventListener("cancel", onCancel);
+  }, [showOnboarding]);
+
+  // Remember every video that has a transcript; keep the picked file on the device.
+  useEffect(() => {
+    if (!videoId || transcript.length === 0) return;
+    const local = isLocalId(videoId);
+    const existing = loadLibrary().find((e) => e.id === videoId);
+    setLibrary(
+      upsertEntry({
+        id: videoId,
+        kind: local ? "local" : "youtube",
+        lines: transcript.length,
+        openedAt: Date.now(),
+        thumb: existing?.thumb ?? (local ? undefined : youtubeThumb(videoId)),
+      }),
+    );
+    if (local && localFile) {
+      if (!existing?.hasVideo) {
+        saveVideo(videoId, localFile).then((ok) =>
+          setLibrary(upsertEntry({ id: videoId, kind: "local", hasVideo: ok, sizeBytes: ok ? localFile.size : undefined })),
+        );
+      }
+      if (!existing?.thumb) {
+        makeThumbnail(localFile).then((thumb) => {
+          if (thumb) setLibrary(upsertEntry({ id: videoId, kind: "local", thumb }));
+        });
+      }
+    }
+    if (!local && (!existing || isDefaultTitle(existing))) {
+      fetchYouTubeTitle(videoId).then((title) => {
+        if (title) setLibrary(upsertEntry({ id: videoId, kind: "youtube", title }));
+      });
+    }
+  }, [videoId, transcript, localFile]);
 
   const handleGenerate = useCallback((quality: WhisperQuality) => {
     if (!localFile) return;
@@ -235,6 +351,7 @@ function App() {
 
   const handleMobileTabChange = useCallback((tab: string) => {
     setMobileTab(tab);
+    if (tab === "library") setLibraryOpen(true);
     if (tab === "bookmarks") setBookmarksOpen(true);
     if (tab === "quiz") setQuizOpen(true);
   }, []);
@@ -251,7 +368,7 @@ function App() {
 
   return (
     <div className="app">
-      <Header />
+      <Header onOpenLibrary={() => setLibraryOpen(true)} />
 
       <div className="url-bar">
         <input
@@ -265,7 +382,7 @@ function App() {
         />
         <button
           className="url-bar__icon-btn"
-          onClick={() => fileInputRef.current?.click()}
+          onClick={openPicker}
           aria-label={t.pickVideo}
           title={t.pickVideo}
         >
@@ -303,7 +420,7 @@ function App() {
           <div className="empty-state__icon" aria-hidden="true">&#9658;</div>
           <h1 className="empty-state__title">{t.appName}</h1>
           <p className="empty-state__subtitle">{t.emptyState} {t.emptyGallery}</p>
-          <button className="empty-state__btn" onClick={() => fileInputRef.current?.click()}>
+          <button className="empty-state__btn" onClick={openPicker}>
             {t.pickVideoBig}
           </button>
         </div>
@@ -408,6 +525,16 @@ function App() {
           </div>
         </>
       )}
+
+      <Library
+        isOpen={libraryOpen}
+        onClose={closeLibrary}
+        entries={library}
+        currentId={videoId}
+        onOpen={handleOpenEntry}
+        onDelete={handleDeleteEntry}
+        onDeleteAll={handleDeleteAll}
+      />
 
       <BookmarkPanel
         isOpen={bookmarksOpen}

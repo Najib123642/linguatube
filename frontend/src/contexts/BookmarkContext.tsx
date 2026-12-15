@@ -5,6 +5,7 @@ interface BookmarkContextValue {
   bookmarks: Bookmark[];
   addBookmark: (b: Bookmark) => void;
   removeBookmark: (word: string, videoId: string) => void;
+  removeByVideo: (videoId: string) => void;
   isBookmarked: (word: string, videoId: string) => boolean;
   clearAll: () => void;
   exportBookmarks: () => void;
@@ -24,6 +25,7 @@ const BookmarkContext = createContext<BookmarkContextValue>({
   bookmarks: [],
   addBookmark: () => {},
   removeBookmark: () => {},
+  removeByVideo: () => {},
   isBookmarked: () => false,
   clearAll: () => {},
   exportBookmarks: () => {},
@@ -54,6 +56,14 @@ export function BookmarkProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const removeByVideo = useCallback((videoId: string) => {
+    setBookmarks((prev) => {
+      const next = prev.filter((x) => x.videoId !== videoId);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
   const isBookmarked = useCallback(
     (word: string, videoId: string) => bookmarks.some((x) => x.word === word && x.videoId === videoId),
     [bookmarks]
@@ -76,7 +86,7 @@ export function BookmarkProvider({ children }: { children: ReactNode }) {
   }, [bookmarks]);
 
   return (
-    <BookmarkContext.Provider value={{ bookmarks, addBookmark, removeBookmark, isBookmarked, clearAll, exportBookmarks }}>
+    <BookmarkContext.Provider value={{ bookmarks, addBookmark, removeBookmark, removeByVideo, isBookmarked, clearAll, exportBookmarks }}>
       {children}
     </BookmarkContext.Provider>
   );

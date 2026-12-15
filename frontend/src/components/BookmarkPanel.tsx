@@ -140,6 +140,12 @@ export default function BookmarkPanel({
                   <div className="bookmark-sheet__translation">
                     {b.translation}
                   </div>
+                  {b.sentence && (
+                    <div className="bookmark-sheet__sentence" dir="ltr">{b.sentence}</div>
+                  )}
+                  {b.sentenceTranslation && (
+                    <div className="bookmark-sheet__sentence bookmark-sheet__sentence--tr" dir="auto">{b.sentenceTranslation}</div>
+                  )}
                 </div>
                 <button
                   className="bookmark-sheet__time"

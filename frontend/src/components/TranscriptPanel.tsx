@@ -3,7 +3,8 @@ import type { TranscriptItem } from "../types";
 import { TRANSLATION_LANGS } from "../types";
 import { useI18n } from "../contexts/I18nContext";
 import { formatTime, findActiveSegment, findActiveWord } from "../utils";
-import TranscriptWord from "./TranscriptWord";
+import TranscriptWord, { type WordClick } from "./TranscriptWord";
+import WordPopup from "./WordPopup";
 
 interface Props {
   transcript: TranscriptItem[];
@@ -39,6 +40,8 @@ export default function TranscriptPanel({
   const activeLineRef = useRef<HTMLDivElement>(null);
   const frozenIndexRef = useRef(-1);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [popup, setPopup] = useState<WordClick | null>(null);
+  const closePopup = useCallback(() => setPopup(null), []);
 
   const computedIndex = findActiveSegment(transcript, currentTime, syncOffset);
 
@@ -147,9 +150,10 @@ export default function TranscriptPanel({
                     key={wi}
                     word={word}
                     isActive={wi === activeWordIdx}
-                    targetLang={targetLang}
                     videoId={videoId}
-                    videoTime={item.start}
+                    lineIndex={i}
+                    wordIndex={wi}
+                    onWordClick={setPopup}
                   />
                 ))}
                 {showTranslation && lineTranslations[i] && (
@@ -160,6 +164,21 @@ export default function TranscriptPanel({
           );
         })}
       </div>
+
+      {popup && transcript[popup.lineIndex] && (
+        <WordPopup
+          key={`${popup.lineIndex}-${popup.wordIndex}`}
+          word={popup.word}
+          wordIndex={popup.wordIndex}
+          sentence={transcript[popup.lineIndex].text}
+          sentenceTranslation={lineTranslations[popup.lineIndex] || undefined}
+          targetLang={targetLang}
+          anchorRect={popup.rect}
+          videoId={videoId}
+          videoTime={transcript[popup.lineIndex].start}
+          onClose={closePopup}
+        />
+      )}
 
       {showScrollTop && (
         <button

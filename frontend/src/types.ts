@@ -25,6 +25,8 @@ export interface Bookmark {
   videoId: string;
   videoTime: number;
   timestamp: number;
+  sentence?: string;
+  sentenceTranslation?: string;
 }
 
 export type Theme = "dark" | "light";

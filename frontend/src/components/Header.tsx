@@ -1,7 +1,11 @@
 import { useTheme } from "../contexts/ThemeContext";
 import { useI18n } from "../contexts/I18nContext";
 
-export default function Header() {
+interface Props {
+  onOpenLibrary: () => void;
+}
+
+export default function Header({ onOpenLibrary }: Props) {
   const { theme, toggleTheme } = useTheme();
   const { t, lang, toggleLang } = useI18n();
 
@@ -20,6 +24,19 @@ export default function Header() {
       </svg>
       <span className="header__name">{t.appName}</span>
       <div className="header__controls">
+        <button
+          className="header__btn header__btn--wide"
+          onClick={onOpenLibrary}
+          aria-label={t.library}
+          title={t.library}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M3 9h18M8 4v5M16 4v5" />
+            <path d="M10 14l4 2-4 2z" fill="currentColor" />
+          </svg>
+          <span className="header__btn-label">{t.library}</span>
+        </button>
         <button
           className="header__btn"
           onClick={toggleTheme}
