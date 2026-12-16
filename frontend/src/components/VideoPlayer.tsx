@@ -1,10 +1,14 @@
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useImperativeHandle, useRef, useCallback, type Ref } from "react";
+import type { PlayerHandle } from "../player";
 
 interface Props {
   videoId: string;
   onTimeUpdate: (time: number, isPlaying: boolean) => void;
-  seekTo: number | null;
+  onEnded?: () => void;
   playbackRate?: number;
+  /** Where to start (resume), in seconds. */
+  startAt?: number;
+  ref?: Ref<PlayerHandle>;
 }
 
 declare global {
@@ -42,7 +46,7 @@ function loadYouTubeAPI(): Promise<void> {
   });
 }
 
-export default function VideoPlayer({ videoId, onTimeUpdate, seekTo, playbackRate = 1 }: Props) {
+export default function VideoPlayer({ videoId, onTimeUpdate, onEnded, playbackRate = 1, startAt = 0, ref }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YT.Player | null>(null);
   const rafRef = useRef<number | undefined>(undefined);
@@ -51,6 +55,27 @@ export default function VideoPlayer({ videoId, onTimeUpdate, seekTo, playbackRat
 
   // Keep the callback ref in sync without causing effect re-runs
   onTimeUpdateRef.current = onTimeUpdate;
+  const onEndedRef = useRef(onEnded);
+  onEndedRef.current = onEnded;
+  const startRef = useRef(startAt);
+  startRef.current = startAt;
+  const rateRef = useRef(playbackRate);
+  rateRef.current = playbackRate;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      seek: (t: number) => {
+        const p = playerRef.current;
+        if (!p || typeof p.seekTo !== "function") return;
+        p.seekTo(Math.max(0, t), true);
+        if (!playingRef.current) onTimeUpdateRef.current(Math.max(0, t), false);
+      },
+      play: () => playerRef.current?.playVideo?.(),
+      pause: () => playerRef.current?.pauseVideo?.(),
+    }),
+    [],
+  );
 
   const stopTracking = useCallback(() => {
     if (rafRef.current) {
@@ -95,9 +120,13 @@ export default function VideoPlayer({ videoId, onTimeUpdate, seekTo, playbackRat
           autoplay: 1,
           modestbranding: 1,
           rel: 0,
+          fs: 0,
+          playsinline: 1,
+          start: startRef.current > 3 ? Math.floor(startRef.current) : 0,
         },
         events: {
           onStateChange: (event: YT.OnStateChangeEvent) => {
+            if (event.data === window.YT.PlayerState.ENDED) onEndedRef.current?.();
             if (event.data === window.YT.PlayerState.PLAYING) {
               playingRef.current = true;
               startTimeTracking();
@@ -114,7 +143,7 @@ export default function VideoPlayer({ videoId, onTimeUpdate, seekTo, playbackRat
           },
           onReady: () => {
             if (playerRef.current && typeof playerRef.current.setPlaybackRate === "function") {
-              playerRef.current.setPlaybackRate(playbackRate);
+              playerRef.current.setPlaybackRate(rateRef.current);
             }
           },
         },
@@ -140,17 +169,6 @@ export default function VideoPlayer({ videoId, onTimeUpdate, seekTo, playbackRat
       playerRef.current.setPlaybackRate(playbackRate);
     }
   }, [playbackRate]);
-
-  // Handle seek requests
-  useEffect(() => {
-    if (
-      seekTo !== null &&
-      playerRef.current &&
-      typeof playerRef.current.seekTo === "function"
-    ) {
-      playerRef.current.seekTo(seekTo, true);
-    }
-  }, [seekTo]);
 
   return <div ref={containerRef} />;
 }

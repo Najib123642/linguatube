@@ -112,3 +112,23 @@ export async function translateSentence(text: string, targetLang: string): Promi
   sentenceCache.set(key, translated);
   return translated;
 }
+
+/* ──────────────────────────────────────────────
+   Dictionary definition (English, free)
+   ────────────────────────────────────────────── */
+
+export interface Definition { pos: string; definition: string; example: string }
+const defCache = new Map<string, Definition[]>();
+
+export async function fetchDefinition(word: string): Promise<Definition[]> {
+  const key = word.toLowerCase();
+  const hit = defCache.get(key);
+  if (hit) return hit;
+  const res = await fetch(`${API_BASE}/define?word=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw new Error("no definition");
+  const data = await res.json();
+  const list = (data.meanings || []) as Definition[];
+  if (list.length === 0) throw new Error("no definition");
+  defCache.set(key, list);
+  return list;
+}

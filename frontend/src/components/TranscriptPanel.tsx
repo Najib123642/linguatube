@@ -3,6 +3,8 @@ import type { TranscriptItem } from "../types";
 import { TRANSLATION_LANGS } from "../types";
 import { useI18n } from "../contexts/I18nContext";
 import { formatTime, findActiveSegment, findActiveWord } from "../utils";
+import { toSrt, safeFileName } from "../srt";
+import { downloadText } from "../storage";
 import TranscriptWord, { type WordClick } from "./TranscriptWord";
 import WordPopup from "./WordPopup";
 
@@ -19,6 +21,8 @@ interface Props {
   lineTranslations: string[];
   showTranslation: boolean;
   onToggleTranslation: () => void;
+  fileBase: string;
+  onReplace: () => void;
 }
 
 export default function TranscriptPanel({
@@ -34,6 +38,8 @@ export default function TranscriptPanel({
   lineTranslations,
   showTranslation,
   onToggleTranslation,
+  fileBase,
+  onReplace,
 }: Props) {
   const { t } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -41,17 +47,17 @@ export default function TranscriptPanel({
   const frozenIndexRef = useRef(-1);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [popup, setPopup] = useState<WordClick | null>(null);
+  const [query, setQuery] = useState("");
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const q = query.trim().toLowerCase();
+  const hasTr = lineTranslations.some(Boolean);
   const closePopup = useCallback(() => setPopup(null), []);
 
   const computedIndex = findActiveSegment(transcript, currentTime, syncOffset);
 
-  const activeIndex = (() => {
-    if (isPlaying) {
-      if (computedIndex >= 0) frozenIndexRef.current = computedIndex;
-      return computedIndex;
-    }
-    return frozenIndexRef.current;
-  })();
+  // Keep the last line highlighted in gaps; also follow seeks while paused.
+  if (computedIndex >= 0) frozenIndexRef.current = computedIndex;
+  const activeIndex = isPlaying ? computedIndex : frozenIndexRef.current;
 
   useEffect(() => {
     if (activeLineRef.current && bodyRef.current) {
@@ -67,9 +73,9 @@ export default function TranscriptPanel({
 
   const handleLineClick = useCallback(
     (start: number) => {
-      onSeek(start);
+      onSeek(start + syncOffset);
     },
-    [onSeek],
+    [onSeek, syncOffset],
   );
 
   const handleLangChange = useCallback(
@@ -96,6 +102,15 @@ export default function TranscriptPanel({
         <div className="transcript-panel__header-right">
           <span className="transcript-panel__badge">{totalWords} {t.words}</span>
           <button
+            className={`transcript-panel__toggle transcript-panel__toggle--tools${toolsOpen || query ? " transcript-panel__toggle--on" : ""}`}
+            onClick={() => setToolsOpen((v) => !v)}
+            aria-expanded={toolsOpen}
+            aria-label={t.searchTranscript}
+            title={t.searchTranscript}
+          >
+            {"🔍 ⋯"}
+          </button>
+          <button
             className={`transcript-panel__toggle${showTranslation ? " transcript-panel__toggle--on" : ""}`}
             onClick={onToggleTranslation}
             aria-pressed={showTranslation}
@@ -117,8 +132,43 @@ export default function TranscriptPanel({
         </div>
       </div>
 
+      <div className={`transcript-panel__tools${toolsOpen || query ? " transcript-panel__tools--open" : ""}`}>
+        <input
+          className="transcript-panel__search"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t.searchTranscript}
+          aria-label={t.searchTranscript}
+          dir="ltr"
+        />
+        <button
+          className="transcript-panel__tool"
+          onClick={() => downloadText(`${safeFileName(fileBase)}.srt`, toSrt(transcript), "application/x-subrip")}
+          title={t.downloadSrt}
+        >
+          {t.downloadSrt}
+        </button>
+        {hasTr && (
+          <button
+            className="transcript-panel__tool"
+            onClick={() => downloadText(`${safeFileName(fileBase)}-${targetLang}.srt`, toSrt(transcript, lineTranslations), "application/x-subrip")}
+            title={t.downloadSrtTr}
+          >
+            {t.downloadSrtTr}
+          </button>
+        )}
+        <button className="transcript-panel__tool transcript-panel__tool--danger" onClick={onReplace}>
+          {t.replaceSubs}
+        </button>
+      </div>
+
       <div className="transcript-panel__body" ref={bodyRef} onScroll={handleScroll}>
+        {q && !transcript.some((it) => it.text.toLowerCase().includes(q)) && (
+          <div className="transcript-panel__nomatch">{t.noMatches}</div>
+        )}
         {transcript.map((item, i) => {
+          if (q && !item.text.toLowerCase().includes(q)) return null;
           const isActive = i === activeIndex;
           const words = item.text.split(/\s+/).filter(Boolean);
           const activeWordIdx = isActive && isPlaying

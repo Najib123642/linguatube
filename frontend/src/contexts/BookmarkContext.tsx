@@ -72,17 +72,24 @@ export function BookmarkProvider({ children }: { children: ReactNode }) {
   const clearAll = useCallback(() => save([]), []);
 
   const exportBookmarks = useCallback(() => {
-    const lines = bookmarks.map(
-      (b) => `${b.word}\t${b.translation}\t${b.targetLang}\t${new Date(b.timestamp).toLocaleDateString()}`
+    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = bookmarks.map((b) =>
+      [b.word, b.translation, b.sentence, b.sentenceTranslation, b.targetLang, b.videoId, Math.round(b.videoTime), new Date(b.timestamp).toISOString().slice(0, 10)]
+        .map(esc)
+        .join(","),
     );
-    const text = "Word\tTranslation\tLanguage\tDate\n" + lines.join("\n");
-    const blob = new Blob([text], { type: "text/plain" });
+    const head = ["Word", "Translation", "Sentence", "Sentence translation", "Language", "Video", "Time (s)", "Date"].join(",");
+    // BOM so Excel and Anki read Persian/Arabic text correctly
+    const text = "\uFEFF" + head + "\n" + rows.join("\n");
+    const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "linguatube-bookmarks.txt";
+    a.download = "linguatube-words.csv";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   }, [bookmarks]);
 
   return (

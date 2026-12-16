@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, useState } from "react";
 import { useBookmarks } from "../contexts/BookmarkContext";
 import { useI18n } from "../contexts/I18nContext";
 import { formatTime } from "../utils";
@@ -8,6 +8,8 @@ interface Props {
   onClose: () => void;
   onSeek: (time: number) => void;
   videoId: string | null;
+  titles: Record<string, string>;
+  onOpenVideo: (id: string) => void;
 }
 
 export default function BookmarkPanel({
@@ -15,13 +17,17 @@ export default function BookmarkPanel({
   onClose,
   onSeek,
   videoId,
+  titles,
+  onOpenVideo,
 }: Props) {
   const { bookmarks, removeBookmark, exportBookmarks } = useBookmarks();
   const { t } = useI18n();
   const panelRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  const filteredBookmarks = videoId
+  const [scope, setScope] = useState<"video" | "all">("video");
+  const effectiveScope = videoId ? scope : "all";
+  const filteredBookmarks = effectiveScope === "video"
     ? bookmarks.filter((b) => b.videoId === videoId)
     : bookmarks;
 
@@ -104,7 +110,7 @@ export default function BookmarkPanel({
                 onClick={exportBookmarks}
                 aria-label={t.exportBookmarks}
               >
-                {t.exportBookmarks} {"\u2193"}
+                {t.exportCsv} {"\u2193"}
               </button>
             )}
             <button
@@ -116,6 +122,22 @@ export default function BookmarkPanel({
             </button>
           </div>
         </div>
+
+        {videoId && bookmarks.length > 0 && (
+          <div className="bookmark-sheet__scope" role="radiogroup" aria-label={t.savedWords}>
+            {(["video", "all"] as const).map((k) => (
+              <button
+                key={k}
+                role="radio"
+                aria-checked={scope === k}
+                className={`transcript-helper__chip${scope === k ? " transcript-helper__chip--on" : ""}`}
+                onClick={() => setScope(k)}
+              >
+                {k === "video" ? t.scopeVideo : `${t.scopeAll} (${bookmarks.length})`}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="bookmark-sheet__list">
           {filteredBookmarks.length === 0 ? (
@@ -140,6 +162,9 @@ export default function BookmarkPanel({
                   <div className="bookmark-sheet__translation">
                     {b.translation}
                   </div>
+                  {effectiveScope === "all" && titles[b.videoId] && (
+                    <div className="bookmark-sheet__from" dir="auto">{titles[b.videoId]}</div>
+                  )}
                   {b.sentence && (
                     <div className="bookmark-sheet__sentence" dir="ltr">{b.sentence}</div>
                   )}
@@ -147,13 +172,24 @@ export default function BookmarkPanel({
                     <div className="bookmark-sheet__sentence bookmark-sheet__sentence--tr" dir="auto">{b.sentenceTranslation}</div>
                   )}
                 </div>
-                <button
-                  className="bookmark-sheet__time"
-                  onClick={() => handleSeek(b.videoTime)}
-                  aria-label={`Seek to ${formatTime(b.videoTime)}`}
-                >
-                  {formatTime(b.videoTime)}
-                </button>
+                {b.videoId === videoId ? (
+                  <button
+                    className="bookmark-sheet__time"
+                    onClick={() => handleSeek(b.videoTime)}
+                    aria-label={`Seek to ${formatTime(b.videoTime)}`}
+                  >
+                    {formatTime(b.videoTime)}
+                  </button>
+                ) : (
+                  <button
+                    className="bookmark-sheet__time bookmark-sheet__time--open"
+                    onClick={() => { onClose(); onOpenVideo(b.videoId); }}
+                    aria-label={`${t.openVideo}: ${titles[b.videoId] || b.videoId}`}
+                    title={titles[b.videoId] || b.videoId}
+                  >
+                    {t.openVideo}
+                  </button>
+                )}
                 <button
                   className="bookmark-sheet__delete"
                   onClick={() => removeBookmark(b.word, b.videoId)}

@@ -1,5 +1,6 @@
 import type { TranscriptItem } from "./types";
 import { deleteVideo } from "./videoStore";
+import { clearVideoExtras } from "./storage";
 
 export interface LibraryEntry {
   id: string; // youtube id, or "local:name:size:mtime"
@@ -195,29 +196,57 @@ export function loadCachedTranscript(id: string): TranscriptItem[] | null {
   }
 }
 
-export function saveCachedTranscript(id: string, items: TranscriptItem[]) {
+/** Returns false when the browser refused to store it (storage full). */
+export function saveCachedTranscript(id: string, items: TranscriptItem[]): boolean {
   try {
     localStorage.setItem(`linguatube_tr_${id}`, JSON.stringify(items));
+    return true;
   } catch {
-    /* storage full or unavailable: not critical */
+    return false;
   }
 }
 
-/** Removes the video file, subtitles, translations and the library entry. (Saved words: BookmarkContext.removeByVideo.) */
+function removeLineTranslations(id: string) {
+  const ltr = `linguatube_ltr_${id}_`;
+  const doomed: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith(ltr)) doomed.push(k);
+  }
+  doomed.forEach((k) => localStorage.removeItem(k));
+}
+
+/** Drop only the subtitles + their translations (the video stays in the library). */
+export function deleteSubtitles(id: string): LibraryEntry[] {
+  try {
+    localStorage.removeItem(`linguatube_tr_${id}`);
+    removeLineTranslations(id);
+  } catch {
+    /* ignore */
+  }
+  return upsertEntry({ id, kind: isLocalId(id) ? "local" : "youtube", lines: 0 });
+}
+
+export function renameEntry(id: string, title: string): LibraryEntry[] {
+  const clean = title.trim().slice(0, 120);
+  const list = loadLibrary();
+  const e = list.find((x) => x.id === id);
+  if (!e || !clean) return list;
+  e.title = clean;
+  save(list);
+  return list;
+}
+
+/** Removes the video file, subtitles, translations, resume position and the library entry. (Saved words: BookmarkContext.removeByVideo.) */
 export async function deleteEverywhere(id: string): Promise<LibraryEntry[]> {
   await deleteVideo(id);
   try {
     localStorage.removeItem(`linguatube_tr_${id}`);
-    const ltr = `linguatube_ltr_${id}_`;
-    const doomed: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith(ltr)) doomed.push(k);
-    }
-    doomed.forEach((k) => localStorage.removeItem(k));
+    removeLineTranslations(id);
   } catch {
     /* ignore */
   }
+  clearVideoExtras(id);
   const list = loadLibrary().filter((e) => e.id !== id);
   save(list);
   return list;

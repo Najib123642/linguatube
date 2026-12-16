@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TranslationResult } from "../types";
-import { translateWord, translateSentence } from "../api";
+import { RTL_LANGS } from "../types";
+import { translateWord, translateSentence, fetchDefinition, type Definition } from "../api";
+import { speak, ttsSupported } from "../tts";
 import { useBookmarks } from "../contexts/BookmarkContext";
-import { useProgress } from "../contexts/ProgressContext";
 import { useI18n } from "../contexts/I18nContext";
 
 interface Props {
@@ -19,7 +20,6 @@ interface Props {
   onClose: () => void;
 }
 
-const RTL_LANGS = new Set(["fa", "ar"]);
 const STOP = new Set(["را", "به", "از", "در", "که", "و", "با", "این", "آن", "برای", "یک", "هم", "تا", "بر"]);
 
 /** Split `text` into parts and flag those that contain the word translation. */
@@ -67,8 +67,7 @@ export default function WordPopup({
   onClose,
 }: Props) {
   const { t } = useI18n();
-  const { addBookmark, isBookmarked } = useBookmarks();
-  const { markLearned } = useProgress();
+  const { addBookmark, removeBookmark, isBookmarked } = useBookmarks();
   const popupRef = useRef<HTMLDivElement>(null);
 
   const cleanWord = word.replace(/[^\w'-]/g, "");
@@ -89,13 +88,27 @@ export default function WordPopup({
       .then((r) => {
         if (cancelled) return;
         setResult(r);
-        markLearned(cleanWord);
       })
       .catch(() => !cancelled && setWordError(true));
     return () => {
       cancelled = true;
     };
-  }, [cleanWord, targetLang, markLearned]);
+  }, [cleanWord, targetLang]);
+
+  // English meaning + example (best effort)
+  const [defs, setDefs] = useState<Definition[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setDefs(null);
+    if (cleanWord.length > 1) {
+      fetchDefinition(cleanWord)
+        .then((d) => !cancelled && setDefs(d))
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [cleanWord]);
 
   // use the known line translation, otherwise fetch it
   useEffect(() => {
@@ -158,6 +171,10 @@ export default function WordPopup({
 
   const handleBookmark = () => {
     if (!cleanWord || !result) return;
+    if (bookmarked) {
+      removeBookmark(cleanWord, videoId);
+      return;
+    }
     addBookmark({
       word: cleanWord,
       translation: result.translated,
@@ -184,6 +201,11 @@ export default function WordPopup({
 
       <div className="word-popup__head">
         <span className="word-popup__english">{cleanWord}</span>
+        {ttsSupported() && (
+          <button className="word-popup__speak" onClick={() => speak(cleanWord, 0.8)} aria-label={`${t.speakWord}: ${cleanWord}`} title={t.speakWord}>
+            {"🔊"}
+          </button>
+        )}
         {result && (
           <>
             <span className="word-popup__arrow" aria-hidden="true">{"→"}</span>
@@ -195,9 +217,27 @@ export default function WordPopup({
       {result?.pronunciation && <div className="word-popup__pron" dir="ltr">{result.pronunciation}</div>}
       {wordError && <div className="word-popup__loading" role="alert">{t.translationError}</div>}
 
+      {defs && defs.length > 0 && (
+        <div className="word-popup__defs" dir="ltr">
+          {defs.slice(0, 2).map((d, i) => (
+            <div key={i} className="word-popup__def">
+              {d.pos && <span className="word-popup__pos">{d.pos}</span>} {d.definition}
+              {d.example && <div className="word-popup__ex">“{d.example}”</div>}
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="word-popup__divider" />
 
-      <div className="word-popup__label">{t.inSentence}</div>
+      <div className="word-popup__label">
+        {t.inSentence}
+        {ttsSupported() && (
+          <button className="word-popup__speak word-popup__speak--sm" onClick={() => speak(sentence)} aria-label={t.speakSentence} title={t.speakSentence}>
+            {"🔊"}
+          </button>
+        )}
+      </div>
       <div className="word-popup__sentence" dir="ltr">
         {words.map((w, i) => (
           <span key={i}>
