@@ -59,6 +59,14 @@ Rule: **subtitle generation must never depend on which screen/video is open.** T
 - `useLineTranslations.ts` now translates only NEW lines while subtitles grow and keeps one cache key per video/language (it used to retranslate everything after every slice).
 - Service worker (`public/sw.js`, cache v3) precaches the shell + hashed assets on install so the first visit already works offline (wasm excluded; the browser HTTP cache serves those). Offline: gallery videos, saved subtitles, saved translations, quiz, Whisper (after the model was downloaded once) work. Needs internet: first visit, YouTube, new translations/definitions.
 
+## Multiple audio languages (dubbed movies)
+
+Problem the owner hit: a movie with Persian (default) + English audio. Browsers play only the default track, and the pipeline used to decode `0:a:0`, so Whisper (English-only) got Persian speech.
+- `audio/ffmpegExtract.ts`: `parseAudioTracks` (reads `Stream #0:N(lang): Audio` + `title` from `ffmpeg -i`), `findEnglishTrack` (lang eng/en or title contains English/انگلیسی), `probeAudioTracks`, `extractTrackToMp3` (64 kbps mono libmp3lame), `openFfmpegSource(file, onLoaded, track|"auto")`.
+- Subtitles: the job uses ffmpeg FIRST for every file (browser `decodeAudioData` only as a fallback for small files when ffmpeg fails). Track = the one the learner chose (`linguatube_track_<id>`), else the English track if the file marks one, else (several tracks, none English) the job fails with `pick-track` and the UI asks the learner to choose (Generate is disabled; Queue shows the reason). One-track files behave as before.
+- Playback: `useAudioTrack.ts` + `AudioTrackPicker.tsx` (chips under the player, only when >1 track). Safari switches natively via `video.audioTracks`; every other browser gets the chosen track extracted once to MP3 (progress shown, cached in IndexedDB key `<id>#a<track>`, deleted with the video) and played by a hidden `<audio>` kept in sync with the muted video (`LocalPlayer.tsx`: play/pause/seek/rate/volume + drift correction in the rAF tick).
+- Changing the audio language does NOT redo existing subtitles; use "Replace subtitles" for that.
+
 ## The movie subtitle pipeline (most delicate part)
 
 Goal: full-length movies (hours, GBs) on a phone or PC, free, offline-capable, no upload.
@@ -86,6 +94,7 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - Real Whisper download + inference on a real phone: untested. Real long-run stability (1–2 h, background-tab throttling, low-RAM phones): untested.
 - Not measured on real devices: Whisper speed, the silent-audio keep-alive trick, queue behaviour overnight.
 - Possible small glitches at slice borders (a word cut in half). No overlap is used.
+- Multi-track extraction of a 2-hour movie to MP3 is untested on real phones (speed/memory); the picture and the extra audio can drift slightly on very long videos (corrected every frame when >0.25 s).
 - No non-English transcription (see why above). To add it you would need a source-language selector, multilingual Whisper models and a translation path that accepts a source language.
 - YouTube captions via `/api/timedtext` are frequently blocked from Vercel IPs; the fallback is "paste subtitles" or Whisper on a gallery file. YouTube videos themselves cannot be transcribed on-device (no audio access).
 - Editing a line drops that video's cached line translations (they are re-fetched). Word timings inside a line are approximate (even split across the line).
@@ -112,3 +121,8 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - Replaced the `useWhisper` hook with the module-level runner `jobs.ts` (see section above). Removed every `cancelWhisper()` on navigation. `useWhisper.ts` became `whisper.ts` (types + audio helpers only).
 - New `Queue.tsx` (multi-select panel + strip under the address bar), growing first slices, ETA fix, incremental line translation, SW precache (cache v3), i18n en/fa strings (`queue*`, `genQueued`).
 - Tested (fake ASR + real ffmpeg.wasm, desktop + Pixel 7): first lines after the first 30 s slice; job continues while another video is opened; finishes in background and reopens with 24 lines; 2-file queue runs in order; reload → `needs-file` → pick file → resumes without duplicates; stored video resumes by itself after reload; offline reload shows app + saved video/subtitles; regressions 90 + 34 checks. NOT tested: real Whisper/real phone background.
+
+### 2026-12-18 (third change) — Claude (Sonnet 5.5): audio language selection
+- **Why (owner feedback):** his video has two audio languages with Persian as default; he needed English subtitles and English audio.
+- Added track detection, English auto-pick for subtitles, the picker, synced extra-audio playback, `pick-track` error flow (see section above). Job entries store `track`.
+- Tested (fake ASR reports the dominant frequency of the audio it receives, 2-track mp4 with 300 Hz Persian / 800 Hz English): auto English = 800 Hz; explicit Persian = 300 Hz; no-English file → alert + disabled button + queue message; extra audio muted-video sync/pause/seek; audio cached and restored after reload; regressions 90+34+18+4. NOT tested: Safari native switching, real phones, 2-hour movies.

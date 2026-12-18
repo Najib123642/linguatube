@@ -1186,3 +1186,11 @@
 .queue__note { font-size: 13px; color: var(--text-2); }
 .queue__err { color: var(--red); }
 .queue__clear { margin-inline-end: 4px; }
+
+/* ── v6: audio language picker ── */
+.audio-picker { margin: 8px 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--glass-border); background: var(--glass); display: flex; flex-direction: column; gap: 8px; }
+.audio-picker--alert { border-color: var(--accent); background: var(--accent-soft); }
+.audio-picker__title { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.audio-picker__chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.audio-picker__status { font-size: 13px; color: var(--text-2); line-height: 1.6; }
+.audio-picker__hint { font-size: 12px; color: var(--text-3, var(--text-2)); opacity: 0.8; }

@@ -8,12 +8,17 @@ interface Props {
   playbackRate?: number;
   /** Where to start (resume), in seconds. */
   startAt?: number;
+  /** Another language, played in sync with this (then muted) video. */
+  audioUrl?: string | null;
+  /** For browsers that can switch the audio track themselves. */
+  nativeTrack?: number | null;
   ref?: Ref<PlayerHandle>;
 }
 
 /** Plays a video/audio file picked from the device. Same contract as VideoPlayer. */
-export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate = 1, startAt = 0, ref }: Props) {
+export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate = 1, startAt = 0, audioUrl = null, nativeTrack = null, ref }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const rafRef = useRef<number | undefined>(undefined);
   const onTimeUpdateRef = useRef(onTimeUpdate);
   onTimeUpdateRef.current = onTimeUpdate;
@@ -27,6 +32,9 @@ export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate =
 
   const tick = useCallback(() => {
     const v = videoRef.current;
+    const a = audioRef.current;
+    // keep the second audio glued to the picture
+    if (v && a && Math.abs(a.currentTime - v.currentTime) > 0.25) a.currentTime = v.currentTime;
     if (v) onTimeUpdateRef.current(v.currentTime, true);
     rafRef.current = requestAnimationFrame(tick);
   }, []);
@@ -36,6 +44,57 @@ export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate =
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
   }, [playbackRate, src]);
+
+  // native track switching (Safari)
+  useEffect(() => {
+    const list = (videoRef.current as any)?.audioTracks;
+    if (!list || nativeTrack === null) return;
+    for (let i = 0; i < list.length; i++) list[i].enabled = i === nativeTrack;
+  }, [nativeTrack, src]);
+
+  // second audio: video is muted, the audio element follows play / pause / seek / speed / volume
+  useEffect(() => {
+    const v = videoRef.current;
+    const a = audioRef.current;
+    if (!v || !a || !audioUrl) {
+      if (v) v.muted = false;
+      return;
+    }
+    v.muted = true;
+    a.currentTime = v.currentTime;
+    a.playbackRate = v.playbackRate;
+    a.volume = v.volume;
+    if (!v.paused) void a.play().catch(() => {});
+    const sync = () => { a.currentTime = v.currentTime; };
+    const onPlay = () => { sync(); void a.play().catch(() => {}); };
+    const onPause = () => a.pause();
+    const onRate = () => { a.playbackRate = v.playbackRate; };
+    const onVol = () => {
+      if (!v.muted) { // the user pressed the speaker: mute/unmute the audio, keep the picture silent
+        v.muted = true;
+        a.muted = !a.muted;
+      }
+      a.volume = v.volume;
+    };
+    v.addEventListener("play", onPlay);
+    v.addEventListener("playing", onPlay);
+    v.addEventListener("pause", onPause);
+    v.addEventListener("waiting", onPause);
+    v.addEventListener("seeked", sync);
+    v.addEventListener("ratechange", onRate);
+    v.addEventListener("volumechange", onVol);
+    return () => {
+      v.removeEventListener("play", onPlay);
+      v.removeEventListener("playing", onPlay);
+      v.removeEventListener("pause", onPause);
+      v.removeEventListener("waiting", onPause);
+      v.removeEventListener("seeked", sync);
+      v.removeEventListener("ratechange", onRate);
+      v.removeEventListener("volumechange", onVol);
+      a.pause();
+      v.muted = false;
+    };
+  }, [audioUrl, src]);
 
   useImperativeHandle(
     ref,
@@ -62,6 +121,7 @@ export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate =
 
   return (
     <div>
+      {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" />}
       <video
         ref={videoRef}
         src={src}

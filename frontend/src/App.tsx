@@ -28,6 +28,8 @@ import Queue, { JobsStrip } from "./components/Queue";
 import { useI18n } from "./contexts/I18nContext";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
+import AudioTrackPicker from "./components/AudioTrackPicker";
+import { useAudioTrack } from "./useAudioTrack";
 import TranscriptHelper from "./components/TranscriptHelper";
 import TranscriptPanel from "./components/TranscriptPanel";
 import Header from "./components/Header";
@@ -168,6 +170,7 @@ function App() {
   const myJob = jobs.find((j) => j.id === videoId);
   const whisperState = useMemo(() => stateForJob(myJob, jobs), [myJob, jobs]);
   const [queueOpen, setQueueOpen] = useState(false);
+  const audio = useAudioTrack(localUrl ? videoId : null, localFile);
 
   // Show new subtitles the moment a slice is finished.
   const jobSig = myJob ? `${myJob.status}:${myJob.doneUntil}` : "";
@@ -798,6 +801,8 @@ function App() {
                     onEnded={handleEnded}
                     playbackRate={playbackSpeed}
                     startAt={startAt}
+                    audioUrl={audio.audioUrl}
+                    nativeTrack={audio.nativeTrack}
                   />
                 ) : (
                   <VideoPlayer
@@ -817,6 +822,17 @@ function App() {
                   syncOffset={syncOffset}
                   translations={lineTranslations}
                   showTranslation={showLineTr}
+                />
+              )}
+              {localUrl && (
+                <AudioTrackPicker
+                  tracks={audio.tracks}
+                  current={audio.current}
+                  onSelect={audio.select}
+                  progress={audio.progress}
+                  failed={audio.failed}
+                  needsChoice={audio.needsChoice}
+                  hasSubtitles={transcript.length > 0}
                 />
               )}
               <PlayerControls
@@ -869,6 +885,7 @@ function App() {
                 fetchError={fetchError}
                 whisper={whisperState}
                 onGenerate={handleGenerate}
+                needsTrackChoice={audio.needsChoice}
                 onCancel={handleStopGenerate}
                 onImportText={handleImportText}
                 onImportFile={handleImportFile}

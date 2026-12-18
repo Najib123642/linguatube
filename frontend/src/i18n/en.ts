@@ -195,5 +195,10 @@ const en = {
   queueEmpty: "Nothing in the queue",
   queueFooter: "Works on this device only. Keep the app open (not closed) until it finishes. If it is closed, open it again and it continues from where it stopped.",
   genQueued: "Waiting in the queue. Position",
+  trackTitle: "Audio language",
+  trackPreparing: "Preparing this audio language (once)...",
+  trackFailed: "Could not prepare this audio track. Try again or pick another.",
+  trackNeedChoice: "This video has several audio languages and none is marked English. Choose the English one above, then make subtitles.",
+  trackSubsHint: "Subtitles are made from the English track (or the one you chose before making them).",
 };
 export default en;
