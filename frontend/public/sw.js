@@ -1,9 +1,20 @@
-const CACHE_NAME = "linguatube-v2";
+const CACHE_NAME = "linguatube-v3";
 const STATIC_ASSETS = ["/", "/index.html"];
 
+// On install, keep the app shell AND the scripts/styles it needs, so the very first visit already works offline.
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.addAll(STATIC_ASSETS);
+      try {
+        const html = await (await fetch("/index.html", { cache: "no-store" })).text();
+        const urls = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !u.endsWith(".wasm"));
+        await Promise.all(urls.map((u) => cache.add(u).catch(() => {})));
+      } catch {
+        /* offline while installing: the fetch handler fills the cache later */
+      }
+    })(),
   );
   self.skipWaiting();
 });

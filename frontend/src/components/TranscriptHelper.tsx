@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
-import { defaultQuality, type WhisperQuality, type WhisperState } from "../useWhisper";
+import { defaultQuality, type WhisperQuality, type WhisperState } from "../whisper";
 import { formatEta } from "../utils";
 
 interface Props {
@@ -82,7 +82,8 @@ export default function TranscriptHelper({
                 />
               </div>
               <div className="transcript-helper__status">
-                {whisper.phase === "decoding" && (whisper.engine ? t.genEngine : t.genDecoding)}
+                {whisper.queued > 0 && `${t.genQueued} ${whisper.queued}`}
+                {whisper.queued === 0 && whisper.phase === "decoding" && (whisper.engine ? t.genEngine : t.genDecoding)}
                 {whisper.phase === "downloading" && `${t.genDownloading} ${pct}%`}
                 {whisper.phase === "transcribing" && `${t.genTranscribing} ${pct}%${whisper.etaSeconds != null ? ` · ${t.genEta} ${formatEta(whisper.etaSeconds)}` : ""}`}
               </div>
@@ -120,7 +121,7 @@ export default function TranscriptHelper({
 
           {whisper.phase === "error" && (
             <div className="transcript-helper__error" role="alert">
-              {whisper.error === "decode" ? t.genErrDecode : whisper.error === "no-audio" ? t.genErrNoAudio : t.genErrModel}
+              {whisper.error === "decode" ? t.genErrDecode : whisper.error === "no-audio" ? t.genErrNoAudio : whisper.error === "storage" ? t.storageFull : whisper.error === "empty" ? t.genEmpty : t.genErrModel}
             </div>
           )}
         </div>

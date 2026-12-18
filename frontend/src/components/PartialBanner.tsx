@@ -1,6 +1,6 @@
 import { useI18n } from "../contexts/I18nContext";
 import { formatTime, formatEta } from "../utils";
-import type { WhisperState } from "../useWhisper";
+import type { WhisperState } from "../whisper";
 
 interface Props {
   partial: { doneUntil: number; total: number };
@@ -21,7 +21,7 @@ export default function PartialBanner({ partial, state, onContinue, onStop, onSe
   return (
     <div className="partial-banner" role="status" aria-live="polite">
       <div className="partial-banner__text">
-        {running ? t.partialRunning : t.partialStopped}
+        {state.queued > 0 ? `${t.genQueued} ${state.queued}` : running ? t.partialRunning : t.partialStopped}
         {" · "}
         {formatTime(partial.doneUntil)} / {formatTime(partial.total)} ({pct}%)
         {running && state.etaSeconds != null ? ` · ${t.genEta} ${formatEta(state.etaSeconds)}` : ""}
@@ -44,7 +44,7 @@ export default function PartialBanner({ partial, state, onContinue, onStop, onSe
       </div>
       {state.phase === "error" && (
         <div className="transcript-helper__error" role="alert">
-          {state.error === "decode" ? t.genErrDecode : t.genErrModel}
+          {state.error === "decode" ? t.genErrDecode : state.error === "storage" ? t.storageFull : t.genErrModel}
         </div>
       )}
     </div>
