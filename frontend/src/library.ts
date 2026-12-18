@@ -1,6 +1,6 @@
 import type { TranscriptItem } from "./types";
 import { deleteVideo } from "./videoStore";
-import { clearVideoExtras } from "./storage";
+import { clearVideoExtras, clearPartial } from "./storage";
 
 export interface LibraryEntry {
   id: string; // youtube id, or "local:name:size:mtime"
@@ -206,7 +206,7 @@ export function saveCachedTranscript(id: string, items: TranscriptItem[]): boole
   }
 }
 
-function removeLineTranslations(id: string) {
+export function removeLineTranslations(id: string) {
   const ltr = `linguatube_ltr_${id}_`;
   const doomed: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
@@ -224,6 +224,7 @@ export function deleteSubtitles(id: string): LibraryEntry[] {
   } catch {
     /* ignore */
   }
+  clearPartial(id);
   return upsertEntry({ id, kind: isLocalId(id) ? "local" : "youtube", lines: 0 });
 }
 

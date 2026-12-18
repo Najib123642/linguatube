@@ -41,11 +41,43 @@ export function saveSync(id: string, value: number) {
   }
 }
 
+/* ── unfinished subtitle generation (long movies) ── */
+
+const PARTIAL = "linguatube_partial_";
+export interface Partial { doneUntil: number; total: number }
+
+export function loadPartial(id: string): Partial | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PARTIAL + id) || "null");
+    if (raw && typeof raw.doneUntil === "number" && typeof raw.total === "number") return raw;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+export function savePartial(id: string, p: Partial) {
+  try {
+    localStorage.setItem(PARTIAL + id, JSON.stringify(p));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearPartial(id: string) {
+  try {
+    localStorage.removeItem(PARTIAL + id);
+  } catch {
+    /* ignore */
+  }
+}
+
 /** Remove everything per-video that is not the transcript itself. */
 export function clearVideoExtras(id: string) {
   try {
     localStorage.removeItem(POS + id);
     localStorage.removeItem(SYNC + id);
+    localStorage.removeItem(PARTIAL + id);
   } catch {
     /* ignore */
   }

@@ -1152,3 +1152,23 @@
 @media (pointer: coarse) {
   .transcript-panel__toggle, .transcript-panel__lang-select { min-height: 40px; }
 }
+
+/* long-movie subtitle progress */
+.partial-banner { margin: 8px 12px; padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--accent); background: var(--accent-soft); display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
+.partial-banner__text { font-size: var(--text-sm); font-weight: 600; color: var(--text-1); }
+.partial-banner__bar { height: 6px; border-radius: 3px; background: var(--glass-border); overflow: hidden; }
+.partial-banner__fill { height: 100%; background: var(--accent); transition: width 0.4s; }
+.partial-banner__row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.partial-banner__hint { font-size: var(--text-xs); color: var(--text-2); flex: 1 1 160px; }
+
+/* ── v4: subtitle editing, word notes, review count ── */
+.transcript-line__editbtn { margin-inline-start: auto; align-self: flex-start; background: none; border: none; color: var(--text-3, var(--text-2)); opacity: 0; font-size: 14px; padding: 4px 8px; min-width: 32px; min-height: 32px; cursor: pointer; border-radius: 8px; }
+.transcript-line:hover .transcript-line__editbtn, .transcript-line__editbtn:focus-visible { opacity: 0.8; }
+@media (pointer: coarse) { .transcript-line__editbtn { opacity: 0.45; min-width: 40px; min-height: 40px; } }
+.transcript-line__edit { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.transcript-line__textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--accent); background: var(--glass); color: var(--text-1); resize: vertical; }
+.transcript-line__edit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bookmark-sheet__note { display: block; margin-top: 6px; padding: 4px 0; background: none; border: none; color: var(--text-2); font: inherit; font-size: 13px; text-align: start; cursor: pointer; }
+.bookmark-sheet__note--empty { opacity: 0.55; }
+.bookmark-sheet__note-input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 10px; font: inherit; font-size: 16px; border-radius: 10px; border: 1px solid var(--accent); background: var(--glass); color: var(--text-1); }
+.quiz-screen__due { font-size: 13px; opacity: 0.75; margin-bottom: 4px; }

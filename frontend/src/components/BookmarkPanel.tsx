@@ -20,7 +20,9 @@ export default function BookmarkPanel({
   titles,
   onOpenVideo,
 }: Props) {
-  const { bookmarks, removeBookmark, exportBookmarks } = useBookmarks();
+  const { bookmarks, removeBookmark, exportBookmarks, setNote } = useBookmarks();
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
   const { t } = useI18n();
   const panelRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -170,6 +172,32 @@ export default function BookmarkPanel({
                   )}
                   {b.sentenceTranslation && (
                     <div className="bookmark-sheet__sentence bookmark-sheet__sentence--tr" dir="auto">{b.sentenceTranslation}</div>
+                  )}
+                  {editing === `${b.word}|${b.videoId}` ? (
+                    <div className="bookmark-sheet__note-edit">
+                      <input
+                        className="bookmark-sheet__note-input"
+                        value={draft}
+                        autoFocus
+                        maxLength={300}
+                        placeholder={t.notePlaceholder}
+                        dir="auto"
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") { setNote(b.word, b.videoId, draft); setEditing(null); }
+                          if (e.key === "Escape") { e.stopPropagation(); setEditing(null); }
+                        }}
+                        onBlur={() => { setNote(b.word, b.videoId, draft); setEditing(null); }}
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      className={`bookmark-sheet__note${b.note ? "" : " bookmark-sheet__note--empty"}`}
+                      dir="auto"
+                      onClick={() => { setDraft(b.note || ""); setEditing(`${b.word}|${b.videoId}`); }}
+                    >
+                      {b.note ? `\u270E ${b.note}` : `+ ${t.noteAdd}`}
+                    </button>
                   )}
                 </div>
                 {b.videoId === videoId ? (

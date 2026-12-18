@@ -27,6 +27,7 @@ export interface Bookmark {
   timestamp: number;
   sentence?: string;
   sentenceTranslation?: string;
+  note?: string;
 }
 
 export type Theme = "dark" | "light";

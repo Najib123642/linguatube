@@ -3,25 +3,26 @@ import "./App.css";
 import { extractVideoId, findActiveSegment } from "./utils";
 import { fetchTranscript, TranscriptError } from "./api";
 import { parseTranscriptText } from "./subtitles";
-import { useWhisper, type WhisperQuality } from "./useWhisper";
+import { useWhisper, defaultQuality, type WhisperQuality } from "./useWhisper";
 import { useLineTranslations } from "./useLineTranslations";
 import SubtitleBar from "./components/SubtitleBar";
 import type { TranscriptItem } from "./types";
 import { useBookmarks } from "./contexts/BookmarkContext";
 import { saveVideo, loadVideo } from "./videoStore";
 import {
-  loadPosition, savePosition, loadSync, saveSync, loadSettings, saveSettings, SUB_SCALE,
+  loadPartial, savePartial, clearPartial, loadPosition, savePosition, loadSync, saveSync, loadSettings, saveSettings, SUB_SCALE,
   loadTargetLang, saveTargetLang, type Settings as AppSettings,
 } from "./storage";
 import type { PlayerHandle } from "./player";
 import {
-  type LibraryEntry, recoverEntries, loadLibrary, upsertEntry, deleteEverywhere, deleteSubtitles, renameEntry, isLocalId, isDefaultTitle,
+  type LibraryEntry, recoverEntries, loadLibrary, upsertEntry, deleteEverywhere, deleteSubtitles, removeLineTranslations, renameEntry, isLocalId, isDefaultTitle,
   youtubeThumb, fetchYouTubeTitle, makeThumbnail, loadCachedTranscript, saveCachedTranscript,
 } from "./library";
 import Library from "./components/Library";
 import Settings from "./components/Settings";
 import RecentList from "./components/RecentList";
 import PlayerControls from "./components/PlayerControls";
+import PartialBanner from "./components/PartialBanner";
 import { useI18n } from "./contexts/I18nContext";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
@@ -37,8 +38,9 @@ import Onboarding from "./components/Onboarding";
 
 // Speed constants
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-const MAX_LOCAL_BYTES = 300 * 1024 * 1024;
-const MAX_PHONE_BYTES = 150 * 1024 * 1024;
+// Movies are read in small pieces, so the limit is about sanity, not memory.
+const MAX_LOCAL_BYTES = 8 * 1024 * 1024 * 1024;
+const MAX_PHONE_BYTES = 4 * 1024 * 1024 * 1024;
 const isPhone = () => {
   try { return window.matchMedia("(pointer: coarse)").matches; } catch { return false; }
 };
@@ -108,6 +110,11 @@ function App() {
     });
   }, []);
 
+  // an unfinished movie keeps its marker, so "Continue" survives a reload
+  useEffect(() => {
+    setPartial(videoId ? loadPartial(videoId) : null);
+  }, [videoId]);
+
   // sync offset is remembered per video
   useEffect(() => {
     setSyncOffset(videoId ? loadSync(videoId) : 0);
@@ -152,13 +159,29 @@ function App() {
     [cacheTranscript],
   );
 
+  const [partial, setPartial] = useState<{ doneUntil: number; total: number } | null>(null);
+
   const whisper = useWhisper(
     useCallback(
       (items: TranscriptItem[]) => {
+        if (videoIdRef.current) clearPartial(videoIdRef.current);
+        setPartial(null);
         if (items.length === 0) setFetchError(t.genEmpty);
         else applyTranscript(items);
       },
       [applyTranscript, t.genEmpty],
+    ),
+    useCallback(
+      (items: TranscriptItem[], doneUntil: number, total: number) => {
+        const id = videoIdRef.current;
+        if (!id || items.length === 0) return;
+        setTranscript(items);
+        setFetchError(null);
+        cacheTranscript(id, items);
+        savePartial(id, { doneUntil, total });
+        setPartial({ doneUntil, total });
+      },
+      [cacheTranscript],
     ),
   );
   const { cancel: cancelWhisper, start: startWhisper } = whisper;
@@ -361,11 +384,24 @@ function App() {
     [handleOpenEntry, openYouTube],
   );
 
+  // Fix a wrong word / remove a bad line. Line translations are dropped so they are redone from the new text.
+  const handleEditLine = useCallback((index: number, text: string | null) => {
+    const id = videoIdRef.current;
+    if (!id) return;
+    const items = transcriptRef.current.slice();
+    if (!items[index]) return;
+    if (text === null) items.splice(index, 1);
+    else items[index] = { ...items[index], text };
+    removeLineTranslations(id);
+    applyTranscript(items);
+  }, [applyTranscript]);
+
   const handleReplace = useCallback(() => {
     const id = videoIdRef.current;
     if (!id || !window.confirm(t.replaceConfirm)) return;
     cancelWhisper();
     setLibrary(deleteSubtitles(id));
+    setPartial(null);
     setTranscript([]);
     setFetchError(null);
     if (!isLocalId(id)) void openYouTube(id); // try the YouTube captions again
@@ -461,8 +497,19 @@ function App() {
       return;
     }
     setFetchError(null);
-    startWhisper(localFile, quality);
+    startWhisper(localFile, { quality });
   }, [localFile, startWhisper, t.genTooBig, t.genTooBigPhone]);
+
+  /** Pick up a stopped movie where it ended. */
+  const handleContinueGenerate = useCallback(() => {
+    if (!localFile || !partial) return;
+    setFetchError(null);
+    startWhisper(localFile, { quality: defaultQuality(), resume: { items: transcriptRef.current, from: partial.doneUntil } });
+  }, [localFile, partial, startWhisper]);
+
+  const handleStopGenerate = useCallback(() => {
+    cancelWhisper();
+  }, [cancelWhisper]);
 
   const handleImportText = useCallback(
     (text: string) => {
@@ -769,6 +816,16 @@ function App() {
               />
             </section>
 
+            {transcript.length > 0 && partial && localUrl && (
+              <PartialBanner
+                partial={partial}
+                state={whisper.state}
+                onContinue={handleContinueGenerate}
+                onStop={handleStopGenerate}
+                onSeek={handleSeek}
+              />
+            )}
+
             {transcript.length > 0 ? (
               <TranscriptPanel
                 transcript={transcript}
@@ -785,6 +842,7 @@ function App() {
                 onToggleTranslation={toggleLineTr}
                 fileBase={fileBase}
                 onReplace={handleReplace}
+                onEditLine={handleEditLine}
               />
             ) : (
               <TranscriptHelper

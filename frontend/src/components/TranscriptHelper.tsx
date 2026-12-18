@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { defaultQuality, type WhisperQuality, type WhisperState } from "../useWhisper";
+import { formatEta } from "../utils";
 
 interface Props {
   /** "local": file from gallery, can be transcribed. "youtube": caption fetch failed/loading. */
@@ -81,9 +82,9 @@ export default function TranscriptHelper({
                 />
               </div>
               <div className="transcript-helper__status">
-                {whisper.phase === "decoding" && t.genDecoding}
+                {whisper.phase === "decoding" && (whisper.engine ? t.genEngine : t.genDecoding)}
                 {whisper.phase === "downloading" && `${t.genDownloading} ${pct}%`}
-                {whisper.phase === "transcribing" && `${t.genTranscribing} ${pct}%`}
+                {whisper.phase === "transcribing" && `${t.genTranscribing} ${pct}%${whisper.etaSeconds != null ? ` · ${t.genEta} ${formatEta(whisper.etaSeconds)}` : ""}`}
               </div>
               <div className="transcript-helper__hint">{t.genKeepOpen}</div>
               <button className="transcript-helper__btn transcript-helper__btn--ghost" onClick={onCancel}>
@@ -119,7 +120,7 @@ export default function TranscriptHelper({
 
           {whisper.phase === "error" && (
             <div className="transcript-helper__error" role="alert">
-              {whisper.error === "decode" ? t.genErrDecode : t.genErrModel}
+              {whisper.error === "decode" ? t.genErrDecode : whisper.error === "no-audio" ? t.genErrNoAudio : t.genErrModel}
             </div>
           )}
         </div>

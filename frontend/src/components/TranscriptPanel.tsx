@@ -23,6 +23,7 @@ interface Props {
   onToggleTranslation: () => void;
   fileBase: string;
   onReplace: () => void;
+  onEditLine: (index: number, text: string | null) => void;
 }
 
 export default function TranscriptPanel({
@@ -40,6 +41,7 @@ export default function TranscriptPanel({
   onToggleTranslation,
   fileBase,
   onReplace,
+  onEditLine,
 }: Props) {
   const { t } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -49,6 +51,8 @@ export default function TranscriptPanel({
   const [popup, setPopup] = useState<WordClick | null>(null);
   const [query, setQuery] = useState("");
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [editIdx, setEditIdx] = useState<number | null>(null);
+  const [editText, setEditText] = useState("");
   const q = query.trim().toLowerCase();
   const hasTr = lineTranslations.some(Boolean);
   const closePopup = useCallback(() => setPopup(null), []);
@@ -180,8 +184,9 @@ export default function TranscriptPanel({
               key={i}
               ref={isActive ? activeLineRef : undefined}
               className={`transcript-line${isActive ? " transcript-line--active" : ""}`}
-              onClick={() => handleLineClick(item.start)}
+              onClick={() => { if (editIdx !== i) handleLineClick(item.start); }}
               onKeyDown={(e) => {
+                if (editIdx === i) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   handleLineClick(item.start);
@@ -194,6 +199,38 @@ export default function TranscriptPanel({
               <span className="transcript-line__time">
                 {formatTime(item.start)}
               </span>
+              {editIdx === i ? (
+                <span className="transcript-line__edit" onClick={(e) => e.stopPropagation()}>
+                  <textarea
+                    className="transcript-line__textarea"
+                    value={editText}
+                    autoFocus
+                    rows={2}
+                    dir="ltr"
+                    aria-label={t.editLine}
+                    onChange={(e) => setEditText(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Escape") setEditIdx(null);
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        if (editText.trim()) onEditLine(i, editText.trim());
+                        setEditIdx(null);
+                      }
+                    }}
+                  />
+                  <span className="transcript-line__edit-actions">
+                    <button className="transcript-panel__tool" disabled={!editText.trim()}
+                      onClick={() => { onEditLine(i, editText.trim()); setEditIdx(null); }}>{t.editSave}</button>
+                    <button className="transcript-panel__tool" onClick={() => setEditIdx(null)}>{t.editCancel}</button>
+                    <button className="transcript-panel__tool transcript-panel__tool--danger"
+                      onClick={() => { if (window.confirm(t.editDeleteConfirm)) { onEditLine(i, null); setEditIdx(null); } }}>
+                      {t.editDelete}
+                    </button>
+                  </span>
+                </span>
+              ) : (
+              <>
               <span className="transcript-line__text">
                 {words.map((word, wi) => (
                   <TranscriptWord
@@ -210,6 +247,16 @@ export default function TranscriptPanel({
                   <span className="transcript-line__tr" dir="auto">{lineTranslations[i]}</span>
                 )}
               </span>
+              <button
+                className="transcript-line__editbtn"
+                aria-label={`${t.editLine} ${formatTime(item.start)}`}
+                title={t.editLine}
+                onClick={(e) => { e.stopPropagation(); setEditText(item.text); setEditIdx(i); }}
+              >
+                {"\u270E"}
+              </button>
+              </>
+              )}
             </div>
           );
         })}

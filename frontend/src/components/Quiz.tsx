@@ -3,6 +3,7 @@ import { useBookmarks } from "../contexts/BookmarkContext";
 import { useProgress } from "../contexts/ProgressContext";
 import { useI18n } from "../contexts/I18nContext";
 import { RTL_LANGS, type Bookmark } from "../types";
+import { review, sortByDue, dueCount } from "../srs";
 
 interface Props {
   isOpen: boolean;
@@ -87,7 +88,8 @@ export default function Quiz({ isOpen, onClose }: Props) {
     [bookmarks, quizKey, dir],
   );
   const cards = useMemo(
-    () => shuffle(bookmarks).slice(0, MAX_CARDS),
+    // words that are due for review come first, so each session targets what you are about to forget
+    () => sortByDue(shuffle(bookmarks)).slice(0, MAX_CARDS),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bookmarks, quizKey],
   );
@@ -140,8 +142,10 @@ export default function Quiz({ isOpen, onClose }: Props) {
     );
   }
 
+  const due = dueCount(bookmarks.map((x) => x.word));
   const options = (
     <div className="quiz-screen__chips">
+      <div className="quiz-screen__due" aria-live="polite">{t.dueToday}: {due}</div>
       <div className="quiz-screen__chiprow" role="radiogroup" aria-label={t.quizMode}>
         {(["choice", "cards"] as const).map((m) => (
           <button key={m} role="radio" aria-checked={mode === m}
@@ -198,6 +202,7 @@ export default function Quiz({ isOpen, onClose }: Props) {
     const frontRtl = dir === "toEn" && rtl;
     const backRtl = dir === "toNative" && rtl;
     const next = (known: boolean) => {
+      review(b.word, known);
       if (known) { markLearned(b.word); setScore((s) => s + 1); }
       setFlipped(false);
       if (currentIndex + 1 >= total) setQuizFinished(true);
@@ -241,6 +246,7 @@ export default function Quiz({ isOpen, onClose }: Props) {
     if (showResult) return;
     setSelectedAnswer(answer);
     setShowResult(true);
+    review(q.learnWord, answer === q.correct);
     if (answer === q.correct) {
       setScore((s) => s + 1);
       markLearned(q.learnWord);
