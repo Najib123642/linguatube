@@ -5,6 +5,8 @@ interface BookmarkContextValue {
   bookmarks: Bookmark[];
   addBookmark: (b: Bookmark) => void;
   removeBookmark: (word: string, videoId: string) => void;
+  removeByVideo: (videoId: string) => void;
+  setNote: (word: string, videoId: string, note: string) => void;
   isBookmarked: (word: string, videoId: string) => boolean;
   clearAll: () => void;
   exportBookmarks: () => void;
@@ -24,6 +26,8 @@ const BookmarkContext = createContext<BookmarkContextValue>({
   bookmarks: [],
   addBookmark: () => {},
   removeBookmark: () => {},
+  removeByVideo: () => {},
+  setNote: () => {},
   isBookmarked: () => false,
   clearAll: () => {},
   exportBookmarks: () => {},
@@ -54,6 +58,24 @@ export function BookmarkProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const removeByVideo = useCallback((videoId: string) => {
+    setBookmarks((prev) => {
+      const next = prev.filter((x) => x.videoId !== videoId);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const setNote = useCallback((word: string, videoId: string, note: string) => {
+    setBookmarks((prev) => {
+      const next = prev.map((x) =>
+        x.word === word && x.videoId === videoId ? { ...x, note: note.trim() || undefined } : x,
+      );
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
   const isBookmarked = useCallback(
     (word: string, videoId: string) => bookmarks.some((x) => x.word === word && x.videoId === videoId),
     [bookmarks]
@@ -62,21 +84,28 @@ export function BookmarkProvider({ children }: { children: ReactNode }) {
   const clearAll = useCallback(() => save([]), []);
 
   const exportBookmarks = useCallback(() => {
-    const lines = bookmarks.map(
-      (b) => `${b.word}\t${b.translation}\t${b.targetLang}\t${new Date(b.timestamp).toLocaleDateString()}`
+    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = bookmarks.map((b) =>
+      [b.word, b.translation, b.sentence, b.sentenceTranslation, b.note, b.targetLang, b.videoId, Math.round(b.videoTime), new Date(b.timestamp).toISOString().slice(0, 10)]
+        .map(esc)
+        .join(","),
     );
-    const text = "Word\tTranslation\tLanguage\tDate\n" + lines.join("\n");
-    const blob = new Blob([text], { type: "text/plain" });
+    const head = ["Word", "Translation", "Sentence", "Sentence translation", "Note", "Language", "Video", "Time (s)", "Date"].join(",");
+    // BOM so Excel and Anki read Persian/Arabic text correctly
+    const text = "\uFEFF" + head + "\n" + rows.join("\n");
+    const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "linguatube-bookmarks.txt";
+    a.download = "linguatube-words.csv";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   }, [bookmarks]);
 
   return (
-    <BookmarkContext.Provider value={{ bookmarks, addBookmark, removeBookmark, isBookmarked, clearAll, exportBookmarks }}>
+    <BookmarkContext.Provider value={{ bookmarks, addBookmark, removeBookmark, removeByVideo, setNote, isBookmarked, clearAll, exportBookmarks }}>
       {children}
     </BookmarkContext.Provider>
   );

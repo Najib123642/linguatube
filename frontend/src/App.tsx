@@ -1,12 +1,28 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import "./App.css";
-import { extractVideoId } from "./utils";
+import { extractVideoId, findActiveSegment } from "./utils";
 import { fetchTranscript, TranscriptError } from "./api";
 import { parseTranscriptText } from "./subtitles";
-import { useWhisper, type WhisperQuality } from "./useWhisper";
+import { useWhisper, defaultQuality, type WhisperQuality } from "./useWhisper";
 import { useLineTranslations } from "./useLineTranslations";
 import SubtitleBar from "./components/SubtitleBar";
 import type { TranscriptItem } from "./types";
+import { useBookmarks } from "./contexts/BookmarkContext";
+import { saveVideo, loadVideo } from "./videoStore";
+import {
+  loadPartial, savePartial, clearPartial, loadPosition, savePosition, loadSync, saveSync, loadSettings, saveSettings, SUB_SCALE,
+  loadTargetLang, saveTargetLang, type Settings as AppSettings,
+} from "./storage";
+import type { PlayerHandle } from "./player";
+import {
+  type LibraryEntry, recoverEntries, loadLibrary, upsertEntry, deleteEverywhere, deleteSubtitles, removeLineTranslations, renameEntry, isLocalId, isDefaultTitle,
+  youtubeThumb, fetchYouTubeTitle, makeThumbnail, loadCachedTranscript, saveCachedTranscript,
+} from "./library";
+import Library from "./components/Library";
+import Settings from "./components/Settings";
+import RecentList from "./components/RecentList";
+import PlayerControls from "./components/PlayerControls";
+import PartialBanner from "./components/PartialBanner";
 import { useI18n } from "./contexts/I18nContext";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
@@ -22,25 +38,12 @@ import Onboarding from "./components/Onboarding";
 
 // Speed constants
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-const MAX_LOCAL_BYTES = 300 * 1024 * 1024;
-
-function loadCachedTranscript(id: string): TranscriptItem[] | null {
-  try {
-    const raw = localStorage.getItem(`linguatube_tr_${id}`);
-    const parsed = raw ? JSON.parse(raw) : null;
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveCachedTranscript(id: string, items: TranscriptItem[]) {
-  try {
-    localStorage.setItem(`linguatube_tr_${id}`, JSON.stringify(items));
-  } catch {
-    /* storage full or unavailable: not critical */
-  }
-}
+// Movies are read in small pieces, so the limit is about sanity, not memory.
+const MAX_LOCAL_BYTES = 8 * 1024 * 1024 * 1024;
+const MAX_PHONE_BYTES = 4 * 1024 * 1024 * 1024;
+const isPhone = () => {
+  try { return window.matchMedia("(pointer: coarse)").matches; } catch { return false; }
+};
 
 function App() {
   const { t } = useI18n();
@@ -50,27 +53,49 @@ function App() {
   const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [seekTo, setSeekTo] = useState<number | null>(null);
+  const [startAt, setStartAt] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [localFile, setLocalFile] = useState<File | null>(null);
+  const { bookmarks, removeByVideo } = useBookmarks();
+  const [library, setLibrary] = useState<LibraryEntry[]>(() => recoverEntries(bookmarks.map((b) => b.videoId)));
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const attachIdRef = useRef<string | null>(null);
   const lastTimeRef = useRef(-1);
   const loadToken = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoIdRef = useRef<string | null>(null);
   videoIdRef.current = videoId;
 
-  const [targetLang, setTargetLang] = useState("fa");
+  const [targetLang, setTargetLang] = useState(loadTargetLang);
+  const handleTargetLang = useCallback((code: string) => {
+    setTargetLang(code);
+    saveTargetLang(code);
+  }, []);
+  const [settings, setSettings] = useState<AppSettings>(loadSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [loop, setLoop] = useState(false);
+  const [isFull, setIsFull] = useState(false);
+  const playerRef = useRef<PlayerHandle>(null);
+  const containerRef = useRef<HTMLElement>(null);
+  const transcriptRef = useRef<TranscriptItem[]>([]);
+  const syncRef = useRef(0);
+  const loopRef = useRef(false);
+  const loopIdxRef = useRef(-1);
+  const autoPauseRef = useRef(false);
+  const apRef = useRef(-1);
+  const apPrevRef = useRef(0);
+  const playedRef = useRef(false);
+  const curTimeRef = useRef(0);
+  const lastPosSaveRef = useRef(0);
+  const savingRef = useRef(new Set<string>());
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [quizOpen, setQuizOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState("home");
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
-  const [syncOffset, setSyncOffset] = useState(() => {
-    const saved = localStorage.getItem("linguatube_sync_offset");
-    return saved ? parseFloat(saved) : 0;
-  });
+  const [syncOffset, setSyncOffset] = useState(0);
   const [showOnboarding, setShowOnboarding] = useState(
     () => !localStorage.getItem("linguatube_visited")
   );
@@ -85,38 +110,107 @@ function App() {
     });
   }, []);
 
+  // an unfinished movie keeps its marker, so "Continue" survives a reload
+  useEffect(() => {
+    setPartial(videoId ? loadPartial(videoId) : null);
+  }, [videoId]);
+
+  // sync offset is remembered per video
+  useEffect(() => {
+    setSyncOffset(videoId ? loadSync(videoId) : 0);
+  }, [videoId]);
+
   const handleSyncOffsetChange = useCallback((delta: number) => {
     setSyncOffset((prev) => {
       const next = Math.round((prev + delta) * 10) / 10;
       const clamped = Math.max(-2, Math.min(2, next));
-      localStorage.setItem("linguatube_sync_offset", String(clamped));
+      if (videoIdRef.current) saveSync(videoIdRef.current, clamped);
       return clamped;
     });
   }, []);
 
-  const applyTranscript = useCallback((items: TranscriptItem[]) => {
-    setTranscript(items);
-    setFetchError(null);
-    if (videoIdRef.current) saveCachedTranscript(videoIdRef.current, items);
+  const handleSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    saveSettings(next);
   }, []);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty("--sub-scale", String(SUB_SCALE[settings.subSize]));
+  }, [settings.subSize]);
+
+  transcriptRef.current = transcript;
+  syncRef.current = syncOffset;
+  loopRef.current = loop;
+  autoPauseRef.current = settings.autoPause;
+
+  const cacheTranscript = useCallback(
+    (id: string, items: TranscriptItem[]) => {
+      if (!saveCachedTranscript(id, items)) setError(t.storageFull);
+    },
+    [t.storageFull],
+  );
+
+  const applyTranscript = useCallback(
+    (items: TranscriptItem[]) => {
+      setTranscript(items);
+      setFetchError(null);
+      if (videoIdRef.current) cacheTranscript(videoIdRef.current, items);
+    },
+    [cacheTranscript],
+  );
+
+  const [partial, setPartial] = useState<{ doneUntil: number; total: number } | null>(null);
 
   const whisper = useWhisper(
     useCallback(
       (items: TranscriptItem[]) => {
+        if (videoIdRef.current) clearPartial(videoIdRef.current);
+        setPartial(null);
         if (items.length === 0) setFetchError(t.genEmpty);
         else applyTranscript(items);
       },
       [applyTranscript, t.genEmpty],
     ),
+    useCallback(
+      (items: TranscriptItem[], doneUntil: number, total: number) => {
+        const id = videoIdRef.current;
+        if (!id || items.length === 0) return;
+        setTranscript(items);
+        setFetchError(null);
+        cacheTranscript(id, items);
+        savePartial(id, { doneUntil, total });
+        setPartial({ doneUntil, total });
+      },
+      [cacheTranscript],
+    ),
   );
   const { cancel: cancelWhisper, start: startWhisper } = whisper;
 
+  const flushPosition = useCallback(() => {
+    const id = videoIdRef.current;
+    if (id && playedRef.current) savePosition(id, curTimeRef.current);
+  }, []);
+
+  const exitFull = useCallback(() => {
+    setIsFull(false);
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      (screen.orientation as unknown as { unlock?: () => void })?.unlock?.();
+    } catch { /* ignore */ }
+  }, []);
+
   const resetPlayback = useCallback(() => {
+    flushPosition();
     setCurrentTime(0);
     setIsPlaying(false);
-    setSeekTo(null);
     lastTimeRef.current = -1;
-  }, []);
+    curTimeRef.current = 0;
+    playedRef.current = false;
+    apRef.current = -1;
+    loopIdxRef.current = -1;
+    setLoop(false);
+    exitFull();
+  }, [flushPosition, exitFull]);
 
   const releaseLocal = useCallback(() => {
     setLocalUrl((old) => {
@@ -138,49 +232,56 @@ function App() {
     [t],
   );
 
-  const handleLoad = useCallback(async () => {
+  const openYouTube = useCallback(
+    async (id: string) => {
+      const token = ++loadToken.current;
+      cancelWhisper();
+      releaseLocal();
+      resetPlayback();
+      setError(null);
+      setFetchError(null);
+
+      // The video always opens; the transcript loads separately.
+      setVideoId(id);
+      setStartAt(loadPosition(id));
+      const cached = loadCachedTranscript(id);
+      if (cached) { setTranscript(cached); setLoading(false); return; }
+
+      setTranscript([]);
+      setLoading(true);
+      try {
+        const data = await fetchTranscript(id);
+        if (token === loadToken.current) {
+          setTranscript(data);
+          cacheTranscript(id, data);
+        }
+      } catch (err) {
+        if (token === loadToken.current) {
+          setFetchError(errorText(err instanceof TranscriptError ? err.code : "blocked"));
+        }
+      } finally {
+        if (token === loadToken.current) setLoading(false);
+      }
+    },
+    [cancelWhisper, releaseLocal, resetPlayback, errorText, cacheTranscript],
+  );
+
+  const handleLoad = useCallback(() => {
     const id = extractVideoId(url);
     if (!id) { setError(t.invalidUrl); return; }
-    const token = ++loadToken.current;
-    cancelWhisper();
-    releaseLocal();
-    resetPlayback();
-    setError(null);
-    setFetchError(null);
+    openYouTube(id);
+  }, [url, t.invalidUrl, openYouTube]);
 
-    // The video always opens; the transcript loads separately.
-    setVideoId(id);
-    const cached = loadCachedTranscript(id);
-    if (cached) { setTranscript(cached); setLoading(false); return; }
-
-    setTranscript([]);
-    setLoading(true);
-    try {
-      const data = await fetchTranscript(id);
-      if (token === loadToken.current) setTranscript(data);
-    } catch (err) {
-      if (token === loadToken.current) {
-        setFetchError(errorText(err instanceof TranscriptError ? err.code : "blocked"));
-      }
-    } finally {
-      if (token === loadToken.current) setLoading(false);
-    }
-  }, [url, t.invalidUrl, cancelWhisper, releaseLocal, resetPlayback, errorText]);
-
-  const handleFilePick = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file) return;
+  const startLocal = useCallback(
+    (file: File, id: string) => {
       loadToken.current++;
       cancelWhisper();
       releaseLocal();
       resetPlayback();
-
-      const id = `local:${file.name}:${file.size}:${file.lastModified}`;
       setLocalUrl(URL.createObjectURL(file));
       setLocalFile(file);
       setVideoId(id);
+      setStartAt(loadPosition(id));
       setUrl("");
       setError(null);
       setFetchError(null);
@@ -190,12 +291,225 @@ function App() {
     [cancelWhisper, releaseLocal, resetPlayback],
   );
 
+  const openPicker = useCallback(() => {
+    attachIdRef.current = null;
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleFilePick = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      const attachId = attachIdRef.current;
+      attachIdRef.current = null;
+      if (!file) return;
+      startLocal(file, attachId ?? `local:${file.name}:${file.size}:${file.lastModified}`);
+    },
+    [startLocal],
+  );
+
+  const closeVideo = useCallback(() => {
+    loadToken.current++;
+    cancelWhisper();
+    releaseLocal();
+    resetPlayback();
+    setVideoId(null);
+    setTranscript([]);
+    setFetchError(null);
+    setLoading(false);
+    setUrl("");
+  }, [cancelWhisper, releaseLocal, resetPlayback]);
+
+  const closeLibrary = useCallback(() => {
+    setLibraryOpen(false);
+    setMobileTab("home");
+  }, []);
+
+  const handleOpenEntry = useCallback(
+    async (entry: LibraryEntry) => {
+      if (entry.kind === "youtube") {
+        closeLibrary();
+        openYouTube(entry.id);
+        return;
+      }
+      if (!entry.hasVideo) {
+        // file picker must open inside the tap, so no await before it
+        closeLibrary();
+        attachIdRef.current = entry.id;
+        fileInputRef.current?.click();
+        return;
+      }
+      const file = await loadVideo(entry.id);
+      closeLibrary();
+      if (file) {
+        startLocal(file, entry.id);
+      } else {
+        setLibrary(upsertEntry({ id: entry.id, kind: "local", hasVideo: false, sizeBytes: undefined }));
+        setError(t.libFileMissing);
+      }
+    },
+    [closeLibrary, openYouTube, startLocal, t.libFileMissing],
+  );
+
+  const handleDeleteEntry = useCallback(
+    async (id: string) => {
+      if (videoIdRef.current === id) closeVideo();
+      const list = await deleteEverywhere(id);
+      removeByVideo(id);
+      setLibrary(list);
+    },
+    [closeVideo, removeByVideo],
+  );
+
+  const handleDeleteAll = useCallback(async () => {
+    closeVideo();
+    let list = loadLibrary();
+    for (const e of list) {
+      list = await deleteEverywhere(e.id);
+      removeByVideo(e.id);
+    }
+    setLibrary(list);
+  }, [closeVideo, removeByVideo]);
+
+  const handleRename = useCallback((id: string, title: string) => {
+    setLibrary(renameEntry(id, title));
+  }, []);
+
+  const handleOpenById = useCallback(
+    (id: string) => {
+      const entry = loadLibrary().find((e) => e.id === id);
+      if (entry) void handleOpenEntry(entry);
+      else if (/^[a-zA-Z0-9_-]{11}$/.test(id)) openYouTube(id);
+    },
+    [handleOpenEntry, openYouTube],
+  );
+
+  // Fix a wrong word / remove a bad line. Line translations are dropped so they are redone from the new text.
+  const handleEditLine = useCallback((index: number, text: string | null) => {
+    const id = videoIdRef.current;
+    if (!id) return;
+    const items = transcriptRef.current.slice();
+    if (!items[index]) return;
+    if (text === null) items.splice(index, 1);
+    else items[index] = { ...items[index], text };
+    removeLineTranslations(id);
+    applyTranscript(items);
+  }, [applyTranscript]);
+
+  const handleReplace = useCallback(() => {
+    const id = videoIdRef.current;
+    if (!id || !window.confirm(t.replaceConfirm)) return;
+    cancelWhisper();
+    setLibrary(deleteSubtitles(id));
+    setPartial(null);
+    setTranscript([]);
+    setFetchError(null);
+    if (!isLocalId(id)) void openYouTube(id); // try the YouTube captions again
+  }, [t.replaceConfirm, cancelWhisper, openYouTube]);
+
+  // If the file dialog is dismissed, forget which library entry we wanted to attach to.
+  useEffect(() => {
+    const el = fileInputRef.current;
+    const onCancel = () => { attachIdRef.current = null; };
+    el?.addEventListener("cancel", onCancel);
+    return () => el?.removeEventListener("cancel", onCancel);
+  }, [showOnboarding]);
+
+  // Remember every video you open (history), keep picked files on the device.
+  useEffect(() => {
+    if (!videoId) return;
+    const local = isLocalId(videoId);
+    const existing = loadLibrary().find((e) => e.id === videoId);
+    const patch: Pick<LibraryEntry, "id" | "kind"> & Partial<LibraryEntry> = {
+      id: videoId,
+      kind: local ? "local" : "youtube",
+      openedAt: Date.now(),
+    };
+    if (transcript.length > 0) patch.lines = transcript.length;
+    else if (!existing) patch.lines = 0;
+    if (!local && !existing?.thumb) patch.thumb = youtubeThumb(videoId);
+    setLibrary(upsertEntry(patch));
+
+    if (local && localFile) {
+      if (!existing?.hasVideo && !savingRef.current.has(videoId)) {
+        savingRef.current.add(videoId);
+        saveVideo(videoId, localFile)
+          .then((ok) =>
+            setLibrary(upsertEntry({ id: videoId, kind: "local", hasVideo: ok, sizeBytes: ok ? localFile.size : undefined })),
+          )
+          .finally(() => savingRef.current.delete(videoId));
+      }
+      if (!existing?.thumb) {
+        makeThumbnail(localFile).then((thumb) => {
+          if (thumb) setLibrary(upsertEntry({ id: videoId, kind: "local", thumb }));
+        });
+      }
+    }
+    if (!local && (!existing || isDefaultTitle(existing))) {
+      fetchYouTubeTitle(videoId).then((title) => {
+        if (title) setLibrary(upsertEntry({ id: videoId, kind: "youtube", title }));
+      });
+    }
+  }, [videoId, transcript, localFile]);
+
+  // Save where you stopped when the app goes to the background.
+  useEffect(() => {
+    const onHide = () => flushPosition();
+    const onVis = () => document.visibilityState === "hidden" && flushPosition();
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [flushPosition]);
+
+  // Fullscreen: leaving with Esc / the system back gesture.
+  useEffect(() => {
+    const onChange = () => { if (!document.fullscreenElement) setIsFull(false); };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  useEffect(() => {
+    if (!isFull) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && exitFull();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isFull, exitFull]);
+
+  const toggleFull = useCallback(() => {
+    if (isFull) return exitFull();
+    setIsFull(true);
+    const el = containerRef.current as (HTMLElement & { webkitRequestFullscreen?: () => void }) | null;
+    try {
+      const p = el?.requestFullscreen?.();
+      if (p) {
+        void p.then(() => (screen.orientation as unknown as { lock?: (o: string) => Promise<void> })?.lock?.("landscape")?.catch(() => {})).catch(() => {});
+      } else el?.webkitRequestFullscreen?.();
+    } catch { /* the CSS fullscreen below still works */ }
+  }, [isFull, exitFull]);
+
   const handleGenerate = useCallback((quality: WhisperQuality) => {
     if (!localFile) return;
-    if (localFile.size > MAX_LOCAL_BYTES) { setFetchError(t.genTooBig); return; }
+    const phone = isPhone();
+    if (localFile.size > (phone ? MAX_PHONE_BYTES : MAX_LOCAL_BYTES)) {
+      setFetchError(phone ? t.genTooBigPhone : t.genTooBig);
+      return;
+    }
     setFetchError(null);
-    startWhisper(localFile, quality);
-  }, [localFile, startWhisper, t.genTooBig]);
+    startWhisper(localFile, { quality });
+  }, [localFile, startWhisper, t.genTooBig, t.genTooBigPhone]);
+
+  /** Pick up a stopped movie where it ended. */
+  const handleContinueGenerate = useCallback(() => {
+    if (!localFile || !partial) return;
+    setFetchError(null);
+    startWhisper(localFile, { quality: defaultQuality(), resume: { items: transcriptRef.current, from: partial.doneUntil } });
+  }, [localFile, partial, startWhisper]);
+
+  const handleStopGenerate = useCallback(() => {
+    cancelWhisper();
+  }, [cancelWhisper]);
 
   const handleImportText = useCallback(
     (text: string) => {
@@ -220,24 +534,132 @@ function App() {
     [handleLoad],
   );
 
-  const handleSeek = useCallback((time: number) => { setSeekTo(time); }, []);
+  const handleSeek = useCallback((time: number) => {
+    playerRef.current?.seek(time);
+    apRef.current = -1;
+    if (loopRef.current) {
+      const i = findActiveSegment(transcriptRef.current, time + 0.01, syncRef.current);
+      if (i >= 0) loopIdxRef.current = i;
+    }
+  }, []);
 
   const handleTimeUpdate = useCallback(
     (time: number, playing: boolean) => {
+      curTimeRef.current = time;
       setIsPlaying(playing);
-      if (!playing) return;
-      if (Math.abs(time - lastTimeRef.current) < 0.05) return;
+      const id = videoIdRef.current;
+
+      if (playing) {
+        playedRef.current = true;
+        const tr = transcriptRef.current;
+        const off = syncRef.current;
+        if (tr.length > 0) {
+          if (loopRef.current && loopIdxRef.current >= 0) {
+            const seg = tr[loopIdxRef.current];
+            if (seg && time >= seg.start + off + seg.duration - 0.05) {
+              playerRef.current?.seek(seg.start + off);
+              return;
+            }
+          }
+          if (autoPauseRef.current) {
+            // a big jump between two updates means the user seeked: re-arm on the new line
+            if (Math.abs(time - apPrevRef.current) > 0.5) apRef.current = -1;
+            apPrevRef.current = time;
+            if (apRef.current < 0) {
+              const i = findActiveSegment(tr, time, off);
+              if (i >= 0) apRef.current = i;
+            } else {
+              const seg = tr[apRef.current];
+              if (!seg) apRef.current = -1;
+              else if (time >= seg.start + off + seg.duration - 0.03) {
+                apRef.current = -1;
+                playerRef.current?.pause();
+              }
+            }
+          }
+        }
+        const now = Date.now();
+        if (id && now - lastPosSaveRef.current > 3000) {
+          lastPosSaveRef.current = now;
+          savePosition(id, time);
+        }
+        if (Math.abs(time - lastTimeRef.current) < 0.05) return;
+        lastTimeRef.current = time;
+        setCurrentTime(time);
+        return;
+      }
+
+      apRef.current = -1;
+      apPrevRef.current = time;
+      if (id && playedRef.current) savePosition(id, time);
       lastTimeRef.current = time;
       setCurrentTime(time);
     },
     [],
   );
 
+  const handleEnded = useCallback(() => {
+    const id = videoIdRef.current;
+    if (id) savePosition(id, 0);
+    playedRef.current = false;
+  }, []);
+
+  /** Line that contains `time`, or the last one that started before it. */
+  const lineAt = useCallback((time: number) => {
+    const tr = transcriptRef.current;
+    const off = syncRef.current;
+    let idx = -1;
+    for (let i = 0; i < tr.length; i++) {
+      if (tr[i].start + off <= time + 0.01) idx = i;
+      else break;
+    }
+    return idx;
+  }, []);
+
+  const goToLine = useCallback(
+    (i: number) => {
+      const tr = transcriptRef.current;
+      if (tr.length === 0) return;
+      const n = Math.max(0, Math.min(tr.length - 1, i));
+      handleSeek(tr[n].start + syncRef.current);
+      playerRef.current?.play();
+    },
+    [handleSeek],
+  );
+
+  const prevLine = useCallback(() => {
+    const i = lineAt(curTimeRef.current);
+    if (i < 0) return goToLine(0);
+    const sinceStart = curTimeRef.current - (transcriptRef.current[i].start + syncRef.current);
+    goToLine(sinceStart > 1.5 ? i : i - 1);
+  }, [lineAt, goToLine]);
+  const nextLine = useCallback(() => goToLine(lineAt(curTimeRef.current) + 1), [lineAt, goToLine]);
+  const repeatLine = useCallback(() => goToLine(Math.max(0, lineAt(curTimeRef.current))), [lineAt, goToLine]);
+
+  const toggleLoop = useCallback(() => {
+    setLoop((v) => {
+      if (!v) loopIdxRef.current = Math.max(0, lineAt(curTimeRef.current));
+      return !v;
+    });
+  }, [lineAt]);
+
+  const toggleAutoPause = useCallback(() => {
+    apRef.current = -1;
+    handleSettings({ ...settings, autoPause: !settings.autoPause });
+  }, [settings, handleSettings]);
+
   const handleMobileTabChange = useCallback((tab: string) => {
     setMobileTab(tab);
+    if (tab === "library") setLibraryOpen(true);
     if (tab === "bookmarks") setBookmarksOpen(true);
     if (tab === "quiz") setQuizOpen(true);
   }, []);
+
+  const libraryTitles = useMemo(
+    () => Object.fromEntries(library.map((e) => [e.id, e.title])) as Record<string, string>,
+    [library],
+  );
+  const fileBase = (videoId && libraryTitles[videoId]) || videoId || "subtitles";
 
   const lineTranslations = useLineTranslations(videoId, transcript, targetLang, showLineTr);
 
@@ -250,8 +672,8 @@ function App() {
   }
 
   return (
-    <div className="app">
-      <Header />
+    <div className={`app${videoId ? " app--video" : ""}`}>
+      <Header onOpenLibrary={() => setLibraryOpen(true)} onOpenSettings={() => setSettingsOpen(true)} onOpenBookmarks={() => setBookmarksOpen(true)} onOpenQuiz={() => setQuizOpen(true)} />
 
       <div className="url-bar">
         <input
@@ -265,7 +687,7 @@ function App() {
         />
         <button
           className="url-bar__icon-btn"
-          onClick={() => fileInputRef.current?.click()}
+          onClick={openPicker}
           aria-label={t.pickVideo}
           title={t.pickVideo}
         >
@@ -303,9 +725,10 @@ function App() {
           <div className="empty-state__icon" aria-hidden="true">&#9658;</div>
           <h1 className="empty-state__title">{t.appName}</h1>
           <p className="empty-state__subtitle">{t.emptyState} {t.emptyGallery}</p>
-          <button className="empty-state__btn" onClick={() => fileInputRef.current?.click()}>
+          <button className="empty-state__btn" onClick={openPicker}>
             {t.pickVideoBig}
           </button>
+          <RecentList entries={library} onOpen={handleOpenEntry} onSeeAll={() => setLibraryOpen(true)} />
         </div>
       )}
 
@@ -334,7 +757,7 @@ function App() {
               >
                 {"\u2212"}
               </button>
-              <span className="controls-row__sync-value">
+              <span className="controls-row__sync-value" dir="ltr">
                 {syncOffset >= 0 ? "+" : ""}{syncOffset.toFixed(1)}s
               </span>
               <button
@@ -348,21 +771,25 @@ function App() {
           </div>
 
           <div className="main-content">
-            <section className="video-container">
+            <section ref={containerRef} className={`video-container${isFull ? " video-container--full" : ""}`}>
               <div className="video-container__wrapper">
                 {localUrl ? (
                   <LocalPlayer
+                    ref={playerRef}
                     src={localUrl}
                     onTimeUpdate={handleTimeUpdate}
-                    seekTo={seekTo}
+                    onEnded={handleEnded}
                     playbackRate={playbackSpeed}
+                    startAt={startAt}
                   />
                 ) : (
                   <VideoPlayer
+                    ref={playerRef}
                     videoId={videoId}
                     onTimeUpdate={handleTimeUpdate}
-                    seekTo={seekTo}
+                    onEnded={handleEnded}
                     playbackRate={playbackSpeed}
+                    startAt={startAt}
                   />
                 )}
               </div>
@@ -375,7 +802,29 @@ function App() {
                   showTranslation={showLineTr}
                 />
               )}
+              <PlayerControls
+                hasSubtitles={transcript.length > 0}
+                loop={loop}
+                autoPause={settings.autoPause}
+                isFull={isFull}
+                onPrev={prevLine}
+                onRepeat={repeatLine}
+                onNext={nextLine}
+                onToggleLoop={toggleLoop}
+                onToggleAutoPause={toggleAutoPause}
+                onToggleFull={toggleFull}
+              />
             </section>
+
+            {transcript.length > 0 && partial && localUrl && (
+              <PartialBanner
+                partial={partial}
+                state={whisper.state}
+                onContinue={handleContinueGenerate}
+                onStop={handleStopGenerate}
+                onSeek={handleSeek}
+              />
+            )}
 
             {transcript.length > 0 ? (
               <TranscriptPanel
@@ -384,13 +833,16 @@ function App() {
                 isPlaying={isPlaying}
                 onSeek={handleSeek}
                 targetLang={targetLang}
-                onTargetLangChange={setTargetLang}
+                onTargetLangChange={handleTargetLang}
                 videoId={videoId}
                 totalWords={totalWords}
                 syncOffset={syncOffset}
                 lineTranslations={lineTranslations}
                 showTranslation={showLineTr}
                 onToggleTranslation={toggleLineTr}
+                fileBase={fileBase}
+                onReplace={handleReplace}
+                onEditLine={handleEditLine}
               />
             ) : (
               <TranscriptHelper
@@ -409,11 +861,26 @@ function App() {
         </>
       )}
 
+      <Library
+        isOpen={libraryOpen}
+        onClose={closeLibrary}
+        entries={library}
+        currentId={videoId}
+        onOpen={handleOpenEntry}
+        onDelete={handleDeleteEntry}
+        onDeleteAll={handleDeleteAll}
+        onRename={handleRename}
+      />
+
+      <Settings isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} settings={settings} onChange={handleSettings} />
+
       <BookmarkPanel
         isOpen={bookmarksOpen}
         onClose={() => { setBookmarksOpen(false); setMobileTab("home"); }}
         onSeek={handleSeek}
         videoId={videoId}
+        titles={libraryTitles}
+        onOpenVideo={handleOpenById}
       />
 
       <Quiz isOpen={quizOpen} onClose={() => { setQuizOpen(false); setMobileTab("home"); }} />

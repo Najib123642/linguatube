@@ -25,6 +25,9 @@ export interface Bookmark {
   videoId: string;
   videoTime: number;
   timestamp: number;
+  sentence?: string;
+  sentenceTranslation?: string;
+  note?: string;
 }
 
 export type Theme = "dark" | "light";
@@ -48,4 +51,14 @@ export const TRANSLATION_LANGS: TranslationLang[] = [
   { code: "es", labelEn: "Spanish", labelNative: "Español" },
   { code: "zh", labelEn: "Chinese", labelNative: "中文" },
   { code: "hi", labelEn: "Hindi", labelNative: "हिन्दी" },
+  { code: "ps", labelEn: "Pashto", labelNative: "پښتو" },
+  { code: "ur", labelEn: "Urdu", labelNative: "اردو" },
+  { code: "uz", labelEn: "Uzbek", labelNative: "Oʻzbekcha" },
+  { code: "de", labelEn: "German", labelNative: "Deutsch" },
+  { code: "pt", labelEn: "Portuguese", labelNative: "Português" },
+  { code: "it", labelEn: "Italian", labelNative: "Italiano" },
+  { code: "ja", labelEn: "Japanese", labelNative: "日本語" },
+  { code: "ko", labelEn: "Korean", labelNative: "한국어" },
 ];
+
+export const RTL_LANGS = new Set(["fa", "ar", "ps", "ur"]);

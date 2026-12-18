@@ -115,3 +115,12 @@ export function findActiveWord(
   const ratio = Math.min(elapsed / segDuration, 0.999);
   return Math.floor(ratio * wordCount);
 }
+
+/** "1 h 05 min", "12 min", "45 s" */
+export function formatEta(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+}

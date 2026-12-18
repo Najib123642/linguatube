@@ -4,18 +4,17 @@ import type { TranscriptItem } from "./types";
 
 env.allowLocalModels = false;
 
-const SAMPLE_RATE = 16000;
-const SUPER_CHUNK_S = 120; // progress granularity; the pipeline does its own 30s windows inside
+type InMsg =
+  | { type: "load"; model: string }
+  | { type: "chunk"; id: number; audio: Float32Array; offset: number };
 
-type InMsg = { type: "transcribe"; audio: Float32Array; model: string } | { type: "cancel" };
-
-let asr: any = null;
+let asr: Promise<any> | null = null;
 let asrModel = "";
 
-async function getAsr(model: string) {
+function getAsr(model: string): Promise<any> {
   if (asr && asrModel === model) return asr;
   asrModel = model;
-  asr = await pipeline("automatic-speech-recognition", model, {
+  asr = pipeline("automatic-speech-recognition", model, {
     dtype: "q8",
     device: "wasm",
     progress_callback: (p: any) => {
@@ -24,32 +23,37 @@ async function getAsr(model: string) {
       }
     },
   } as any);
+  asr.catch(() => {
+    asr = null; // allow a retry after a failed download
+  });
   return asr;
 }
 
+let model = "";
+
 self.onmessage = async (e: MessageEvent<InMsg>) => {
-  if (e.data.type !== "transcribe") return;
-  const audio = e.data.audio;
+  const msg = e.data;
   try {
-    self.postMessage({ type: "download", progress: 0 });
-    const transcriber = await getAsr(e.data.model);
-    self.postMessage({ type: "progress", progress: 0 });
+    if (msg.type === "load") {
+      model = msg.model;
+      self.postMessage({ type: "download", progress: 0 });
+      await getAsr(model);
+      self.postMessage({ type: "ready" });
+      return;
+    }
 
-    const items: TranscriptItem[] = [];
-    const total = audio.length;
-    const step = SUPER_CHUNK_S * SAMPLE_RATE;
+    if (msg.type === "chunk") {
+      const transcriber = await getAsr(model);
+      const offset = msg.offset;
+      const sliceEnd = offset + msg.audio.length / 16000;
 
-    for (let from = 0; from < total; from += step) {
-      const slice = audio.subarray(from, Math.min(total, from + step));
-      const offset = from / SAMPLE_RATE;
-      const sliceEnd = offset + slice.length / SAMPLE_RATE;
-
-      const out: any = await transcriber(slice, {
+      const out: any = await transcriber(msg.audio, {
         chunk_length_s: 30,
         stride_length_s: 5,
         return_timestamps: true,
       });
 
+      const items: TranscriptItem[] = [];
       const chunks: { text: string; timestamp: [number, number | null] }[] = out?.chunks ?? [];
       chunks.forEach((c, i) => {
         const text = (c.text || "").replace(/\s+/g, " ").trim();
@@ -64,11 +68,8 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
               : sliceEnd;
         items.push({ text, start, duration: Math.max(0.5, end - start) });
       });
-
-      self.postMessage({ type: "progress", progress: Math.min(1, (from + step) / total) });
+      self.postMessage({ type: "chunk-done", id: msg.id, items });
     }
-
-    self.postMessage({ type: "done", items });
   } catch (err) {
     self.postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });
   }

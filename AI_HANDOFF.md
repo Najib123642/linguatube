@@ -1,0 +1,95 @@
+# AI_HANDOFF — read this first, update it last
+
+This is the shared memory of the LinguaTube project. **Any AI model, agent or program that works on this repo MUST:**
+
+1. **Read this whole file before changing anything.**
+2. **Append an entry to the "Change log" at the bottom after every change** — what you did, and *why*. Newest entry last. Keep entries short and factual. Say what you did NOT test.
+3. Update the other sections if they become wrong (architecture, limits, known gaps). Never leave stale statements.
+4. Obey the owner's rules below. They are not suggestions.
+
+## Owner rules (Najib, independent developer)
+
+- Replies to him in **Persian (Dari/Farsi), technical terms in English, very compact, friendly**. Prompts/instructions for other AIs: English.
+- **Everything must be free.** No paid APIs, no paid hosting tiers, no keys that cost money.
+- **Must work fully on mobile** (phone browser / installed PWA). Always test mobile viewport + touch.
+- A video picked from the gallery/computer **must get subtitles + translation** (this is the core promise).
+- **Never create files without his explicit permission** — discuss first. This file (`AI_HANDOFF.md`) is the one he explicitly asked for; do not add other docs, notes, scripts or test files to the repo. Keep scratch/test scripts outside the repo.
+- **No PDFs** unless he asks.
+- **Do not merge to `main` unless he says so.** Work on a feature branch, push it, verify the Vercel preview, then ask. (He authorised the first big merge on 2026-12-18, see log.)
+- He wants complete answers in one turn, not "should I continue?" questions.
+- Be honest about what is untested. He cannot see the code; he judges by using the live app.
+
+## What the product is
+
+LinguaTube: a free PWA to learn a language from videos. Paste a YouTube link or pick a video from the phone/computer gallery → get an interactive transcript, tap any word for translation / definition / pronunciation, save words, review them with quizzes and flashcards. Source language = **English** (the target/native language is selectable: fa, ps, ur, ar, ru, tr, fr, es, zh, hi, uz, de, pt, it, ja, ko; UI language en/fa with RTL support).
+
+- Live: `https://linguatube-kx24.vercel.app` (Vercel project `prj_7dFdxtMQTg6BCDtXn5w50cWYQRD3`, team `team_rbPaJhYgqa1nOLgPSaJFS6zP`, **root directory `frontend`**). GitHub: `Najib123642/linguatube`.
+- Vercel deployment protection (SSO) is ON for preview URLs, so preview URLs return 401 in plain curl; use the Vercel MCP `web_fetch_vercel_url` or log in.
+- `backend/` + `render.yaml` + `DEPLOY.md` are the older Node/Render setup. The live app does **not** use them; the API now lives in `frontend/api/*.js` (Vercel serverless). Don't extend `backend/`.
+
+## Architecture (frontend/)
+
+React 19 + Vite 6 + TypeScript, no router, no state library (React state + a few contexts). Everything user-related is stored **on the device** (no accounts, no server database).
+
+| Area | Files | Notes |
+|---|---|---|
+| App shell | `src/App.tsx` | Owns video, transcript, library, partial-subtitle state; wires everything. Large file. |
+| Players | `components/VideoPlayer.tsx` (YouTube IFrame), `LocalPlayer.tsx` (`<video>` for gallery files) | Both expose `PlayerHandle {seek, play, pause}` from `player.ts`. YouTube uses `fs:0` (own fullscreen). |
+| Transcript | `TranscriptPanel`, `TranscriptWord`, `TranscriptHelper`, `SubtitleBar`, `srt.ts`, `subtitles.ts` | Search, SRT export, **line editing/deleting**, paste-your-own-subtitles parser. |
+| Word tools | `WordPopup` (portal), `api.ts`, `tts.ts`, `api/define.js` | Word + sentence translation, dictionary definition (dictionaryapi.dev proxy), browser TTS. |
+| Saved words | `contexts/BookmarkContext`, `BookmarkPanel` | Per-video / all scope, CSV export, **per-word note**. |
+| Review | `Quiz.tsx`, `srs.ts`, `contexts/ProgressContext` | Multiple choice + flashcards, both directions, **Leitner spaced repetition**. |
+| Library/history | `library.ts`, `Library.tsx`, `RecentList.tsx`, `videoStore.ts` | Every opened video is registered; gallery videos are stored in IndexedDB so they can be reopened. |
+| Settings/backup | `Settings.tsx`, `storage.ts` | Subtitle size, auto-pause, backup/restore JSON of **all `linguatube_*` localStorage keys**. |
+| Auto-subtitles | `useWhisper.ts`, `whisper.worker.ts`, `audio/ffmpegExtract.ts`, `PartialBanner.tsx` | See next section. |
+| API (serverless) | `frontend/api/*.js` | `timedtext` (YouTube captions, often blocked), `translate`, `translate-batch`, `oembed`, `define`, `health`. |
+| i18n | `src/i18n/en.ts`, `fa.ts` | Every new UI string must be added to BOTH files. |
+
+localStorage keys (all prefixed `linguatube_`): `tr_<id>` (subtitles), `ltr_<id>_<lang>_<n>` (line translations), `partial_<id>` (`{doneUntil,total}` while a movie is only partly transcribed), `library`, `bookmarks`, `srs`, `pos_<id>`, `sync_<id>`, `settings`, `target_lang`, `learned_words`, `visited`. IndexedDB `linguatube/videos` holds gallery video files. Video ids for local files look like `local:<name>:<size>:<mtime>`.
+
+## The movie subtitle pipeline (most delicate part)
+
+Goal: full-length movies (hours, GBs) on a phone or PC, free, offline-capable, no upload.
+
+- **Whisper** runs on-device: `@huggingface/transformers` in a Web Worker, models `Xenova/whisper-tiny.en` (fast) / `whisper-base.en` (accurate), q8, wasm backend. English only on purpose: the translation APIs assume English source text. Model files come from huggingface.co (cached by the browser after first download, ~40–80 MB).
+- **Audio extraction** uses **ffmpeg.wasm** (`@ffmpeg/ffmpeg 0.12.15`, core `0.12.10`, *single-thread* core so no SharedArrayBuffer / COOP-COEP headers are required). The user's `File` is mounted with **WORKERFS** (lazy reads, the file is never copied into RAM) and decoded in **300-second slices** to 16 kHz mono PCM. That is why an 8 GB file works with ~60 MB of JS heap. Containers/codecs like mkv + AC3/DTS decode fine.
+- Files ≤ 60 MB first try the browser's own `decodeAudioData` (120 s slices) and fall back to ffmpeg on failure; larger files go straight to ffmpeg.
+- While Whisper works on slice N, slice N+1 is already being extracted.
+- **After every slice** the partial transcript and `partial_<id>` marker are saved. Stop keeps everything made so far; "Continue" resumes from `doneUntil`; it survives page reloads and closing the app.
+- Limits: 8 GB desktop, 4 GB phone (`App.tsx`). ETA is shown after ~30 s of processed audio.
+- Screen wake lock is held while generating and re-acquired on `visibilitychange`.
+- Worker protocol: `{type:"load",model}` → `download` progress then `ready`; `{type:"chunk",id,audio,offset}` → `chunk-done {id,items}` (absolute times); `error`.
+- Vite needs `optimizeDeps.exclude: ["@ffmpeg/ffmpeg","@ffmpeg/util"]`, `worker.format:"es"`; the core is imported with `?url`. The service worker (`public/sw.js`) is network-first and deliberately ignores `.wasm` (32 MB + 27 MB files must not be cached by it).
+
+Measured (headless Chromium, sandbox): ffmpeg.wasm decodes ~100–117× real time (300 s of AC3 audio in ~3 s), heap ~60 MB. **Whisper speed on real devices has NOT been measured** (the sandbox cannot reach huggingface.co). Expect Whisper to be far slower than extraction; a 2-hour movie can take a long time on a phone and the tab must stay open with the screen on.
+
+## Testing notes (not in the repo)
+
+There is no test suite in the repo (owner forbids stray files). Verification so far used throw-away Playwright scripts (mobile Pixel-7 profile + desktop) against `npm run build` output served with stubbed `/api/*`: 90 feature checks (history, resume, practice controls, popup, library, quiz, backup, settings), 15 movie-pipeline checks (real ffmpeg.wasm, fake ASR returning one sentence per 30 s), 34 checks for editing/notes/SRS. If you add a test suite to the repo, ask the owner first.
+
+Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end with the attribution trailers the harness prescribes; push with `git -c push.negotiate=true push`.
+
+## Known gaps / not done / untested (keep honest)
+
+- Real Whisper download + inference on a real phone: untested. Real long-run stability (1–2 h, background-tab throttling, low-RAM phones): untested.
+- Possible small glitches at 300 s slice borders (a word cut in half). No overlap is used.
+- No non-English transcription (see why above). To add it you would need a source-language selector, multilingual Whisper models and a translation path that accepts a source language.
+- YouTube captions via `/api/timedtext` are frequently blocked from Vercel IPs; the fallback is "paste subtitles" or Whisper on a gallery file. YouTube videos themselves cannot be transcribed on-device (no audio access).
+- Editing a line drops that video's cached line translations (they are re-fetched). Word timings inside a line are approximate (even split across the line).
+- Data lives only in the browser; clearing site data loses it unless the user used Settings → backup.
+- Old installed PWAs may serve the previous bundle once; fully closing and reopening the app fixes it.
+
+## Change log (append below, newest last)
+
+### 2026-12 (before this file existed) — summary of earlier work, by Claude (Sonnet 5.5)
+- Fixed YouTube links that could not load (blocked captions → clear fallback UI) and gallery upload (no visible control on mobile). Added on-device Whisper for gallery videos, line-by-line translation, API moved to Vercel serverless (`frontend/api`).
+- Added word popup with sentence translation + Library (branch `feat/word-sentence-and-library`).
+- Expert audit → fixes (branch `feat/history-resume-practice`): every opened video goes into the Library (the owner could not find his old videos); resume position; previous/next/repeat line, loop line, pause-after-each-line; fullscreen with subtitles; subtitle sync offset; settings; backup/restore; quiz flashcards + both directions; bookmark drawer + Bookmarks/Quiz buttons on desktop (they were unreachable before); TTS + definitions in popup; SRT export.
+
+### 2026-12-18 — Claude (Sonnet 5.5): movie pipeline, editing, notes, SRS, handoff file, merge to main
+- **Why:** owner wanted full movies transcribed (computer or phone) and everything visible on the main link.
+- Replaced "decode whole file in memory" (failed >300 MB) with ffmpeg.wasm + WORKERFS slices and slice-by-slice Whisper with partial save/resume (`useWhisper.ts`, `audio/ffmpegExtract.ts`, `whisper.worker.ts`, `PartialBanner.tsx`, storage `partial_*`). Raised limits to 8 GB / 4 GB because memory no longer scales with file size.
+- Added subtitle line editing/deleting, per-word notes (CSV export includes them), Leitner spaced repetition (`srs.ts`; due-first flashcards, "Due today" counter) — all stored locally and covered by backup because they use `linguatube_*` keys.
+- Added this file at the owner's explicit request.
+- Merged `feat/history-resume-practice` (contains `feat/word-sentence-and-library`) into `main` on the owner's explicit instruction.
+- Tested: items listed under "Testing notes". NOT tested: real Whisper on a device, very long runs, real phones.

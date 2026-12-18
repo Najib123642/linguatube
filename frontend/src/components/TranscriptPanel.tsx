@@ -3,7 +3,10 @@ import type { TranscriptItem } from "../types";
 import { TRANSLATION_LANGS } from "../types";
 import { useI18n } from "../contexts/I18nContext";
 import { formatTime, findActiveSegment, findActiveWord } from "../utils";
-import TranscriptWord from "./TranscriptWord";
+import { toSrt, safeFileName } from "../srt";
+import { downloadText } from "../storage";
+import TranscriptWord, { type WordClick } from "./TranscriptWord";
+import WordPopup from "./WordPopup";
 
 interface Props {
   transcript: TranscriptItem[];
@@ -18,6 +21,9 @@ interface Props {
   lineTranslations: string[];
   showTranslation: boolean;
   onToggleTranslation: () => void;
+  fileBase: string;
+  onReplace: () => void;
+  onEditLine: (index: number, text: string | null) => void;
 }
 
 export default function TranscriptPanel({
@@ -33,22 +39,29 @@ export default function TranscriptPanel({
   lineTranslations,
   showTranslation,
   onToggleTranslation,
+  fileBase,
+  onReplace,
+  onEditLine,
 }: Props) {
   const { t } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
   const activeLineRef = useRef<HTMLDivElement>(null);
   const frozenIndexRef = useRef(-1);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [popup, setPopup] = useState<WordClick | null>(null);
+  const [query, setQuery] = useState("");
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [editIdx, setEditIdx] = useState<number | null>(null);
+  const [editText, setEditText] = useState("");
+  const q = query.trim().toLowerCase();
+  const hasTr = lineTranslations.some(Boolean);
+  const closePopup = useCallback(() => setPopup(null), []);
 
   const computedIndex = findActiveSegment(transcript, currentTime, syncOffset);
 
-  const activeIndex = (() => {
-    if (isPlaying) {
-      if (computedIndex >= 0) frozenIndexRef.current = computedIndex;
-      return computedIndex;
-    }
-    return frozenIndexRef.current;
-  })();
+  // Keep the last line highlighted in gaps; also follow seeks while paused.
+  if (computedIndex >= 0) frozenIndexRef.current = computedIndex;
+  const activeIndex = isPlaying ? computedIndex : frozenIndexRef.current;
 
   useEffect(() => {
     if (activeLineRef.current && bodyRef.current) {
@@ -64,9 +77,9 @@ export default function TranscriptPanel({
 
   const handleLineClick = useCallback(
     (start: number) => {
-      onSeek(start);
+      onSeek(start + syncOffset);
     },
-    [onSeek],
+    [onSeek, syncOffset],
   );
 
   const handleLangChange = useCallback(
@@ -93,6 +106,15 @@ export default function TranscriptPanel({
         <div className="transcript-panel__header-right">
           <span className="transcript-panel__badge">{totalWords} {t.words}</span>
           <button
+            className={`transcript-panel__toggle transcript-panel__toggle--tools${toolsOpen || query ? " transcript-panel__toggle--on" : ""}`}
+            onClick={() => setToolsOpen((v) => !v)}
+            aria-expanded={toolsOpen}
+            aria-label={t.searchTranscript}
+            title={t.searchTranscript}
+          >
+            {"🔍 ⋯"}
+          </button>
+          <button
             className={`transcript-panel__toggle${showTranslation ? " transcript-panel__toggle--on" : ""}`}
             onClick={onToggleTranslation}
             aria-pressed={showTranslation}
@@ -114,8 +136,43 @@ export default function TranscriptPanel({
         </div>
       </div>
 
+      <div className={`transcript-panel__tools${toolsOpen || query ? " transcript-panel__tools--open" : ""}`}>
+        <input
+          className="transcript-panel__search"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t.searchTranscript}
+          aria-label={t.searchTranscript}
+          dir="ltr"
+        />
+        <button
+          className="transcript-panel__tool"
+          onClick={() => downloadText(`${safeFileName(fileBase)}.srt`, toSrt(transcript), "application/x-subrip")}
+          title={t.downloadSrt}
+        >
+          {t.downloadSrt}
+        </button>
+        {hasTr && (
+          <button
+            className="transcript-panel__tool"
+            onClick={() => downloadText(`${safeFileName(fileBase)}-${targetLang}.srt`, toSrt(transcript, lineTranslations), "application/x-subrip")}
+            title={t.downloadSrtTr}
+          >
+            {t.downloadSrtTr}
+          </button>
+        )}
+        <button className="transcript-panel__tool transcript-panel__tool--danger" onClick={onReplace}>
+          {t.replaceSubs}
+        </button>
+      </div>
+
       <div className="transcript-panel__body" ref={bodyRef} onScroll={handleScroll}>
+        {q && !transcript.some((it) => it.text.toLowerCase().includes(q)) && (
+          <div className="transcript-panel__nomatch">{t.noMatches}</div>
+        )}
         {transcript.map((item, i) => {
+          if (q && !item.text.toLowerCase().includes(q)) return null;
           const isActive = i === activeIndex;
           const words = item.text.split(/\s+/).filter(Boolean);
           const activeWordIdx = isActive && isPlaying
@@ -127,8 +184,9 @@ export default function TranscriptPanel({
               key={i}
               ref={isActive ? activeLineRef : undefined}
               className={`transcript-line${isActive ? " transcript-line--active" : ""}`}
-              onClick={() => handleLineClick(item.start)}
+              onClick={() => { if (editIdx !== i) handleLineClick(item.start); }}
               onKeyDown={(e) => {
+                if (editIdx === i) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   handleLineClick(item.start);
@@ -141,25 +199,83 @@ export default function TranscriptPanel({
               <span className="transcript-line__time">
                 {formatTime(item.start)}
               </span>
+              {editIdx === i ? (
+                <span className="transcript-line__edit" onClick={(e) => e.stopPropagation()}>
+                  <textarea
+                    className="transcript-line__textarea"
+                    value={editText}
+                    autoFocus
+                    rows={2}
+                    dir="ltr"
+                    aria-label={t.editLine}
+                    onChange={(e) => setEditText(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Escape") setEditIdx(null);
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        if (editText.trim()) onEditLine(i, editText.trim());
+                        setEditIdx(null);
+                      }
+                    }}
+                  />
+                  <span className="transcript-line__edit-actions">
+                    <button className="transcript-panel__tool" disabled={!editText.trim()}
+                      onClick={() => { onEditLine(i, editText.trim()); setEditIdx(null); }}>{t.editSave}</button>
+                    <button className="transcript-panel__tool" onClick={() => setEditIdx(null)}>{t.editCancel}</button>
+                    <button className="transcript-panel__tool transcript-panel__tool--danger"
+                      onClick={() => { if (window.confirm(t.editDeleteConfirm)) { onEditLine(i, null); setEditIdx(null); } }}>
+                      {t.editDelete}
+                    </button>
+                  </span>
+                </span>
+              ) : (
+              <>
               <span className="transcript-line__text">
                 {words.map((word, wi) => (
                   <TranscriptWord
                     key={wi}
                     word={word}
                     isActive={wi === activeWordIdx}
-                    targetLang={targetLang}
                     videoId={videoId}
-                    videoTime={item.start}
+                    lineIndex={i}
+                    wordIndex={wi}
+                    onWordClick={setPopup}
                   />
                 ))}
                 {showTranslation && lineTranslations[i] && (
                   <span className="transcript-line__tr" dir="auto">{lineTranslations[i]}</span>
                 )}
               </span>
+              <button
+                className="transcript-line__editbtn"
+                aria-label={`${t.editLine} ${formatTime(item.start)}`}
+                title={t.editLine}
+                onClick={(e) => { e.stopPropagation(); setEditText(item.text); setEditIdx(i); }}
+              >
+                {"\u270E"}
+              </button>
+              </>
+              )}
             </div>
           );
         })}
       </div>
+
+      {popup && transcript[popup.lineIndex] && (
+        <WordPopup
+          key={`${popup.lineIndex}-${popup.wordIndex}`}
+          word={popup.word}
+          wordIndex={popup.wordIndex}
+          sentence={transcript[popup.lineIndex].text}
+          sentenceTranslation={lineTranslations[popup.lineIndex] || undefined}
+          targetLang={targetLang}
+          anchorRect={popup.rect}
+          videoId={videoId}
+          videoTime={transcript[popup.lineIndex].start}
+          onClose={closePopup}
+        />
+      )}
 
       {showScrollTop && (
         <button

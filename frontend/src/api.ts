@@ -99,3 +99,36 @@ export async function translateLines(lines: string[], targetLang: string): Promi
   const data = await res.json();
   return data.translations as string[];
 }
+
+const sentenceCache = new Map<string, string>();
+
+/** Translate one sentence on demand (cached). */
+export async function translateSentence(text: string, targetLang: string): Promise<string> {
+  const key = `${targetLang}:${text}`;
+  const hit = sentenceCache.get(key);
+  if (hit) return hit;
+  const [translated] = await translateLines([text], targetLang);
+  if (!translated) throw new Error("Translation failed");
+  sentenceCache.set(key, translated);
+  return translated;
+}
+
+/* ──────────────────────────────────────────────
+   Dictionary definition (English, free)
+   ────────────────────────────────────────────── */
+
+export interface Definition { pos: string; definition: string; example: string }
+const defCache = new Map<string, Definition[]>();
+
+export async function fetchDefinition(word: string): Promise<Definition[]> {
+  const key = word.toLowerCase();
+  const hit = defCache.get(key);
+  if (hit) return hit;
+  const res = await fetch(`${API_BASE}/define?word=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw new Error("no definition");
+  const data = await res.json();
+  const list = (data.meanings || []) as Definition[];
+  if (list.length === 0) throw new Error("no definition");
+  defCache.set(key, list);
+  return list;
+}
