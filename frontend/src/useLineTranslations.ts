@@ -1,11 +1,47 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TranscriptItem } from "./types";
 import { translateLines } from "./api";
 
 const BATCH = 30;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Translates every subtitle line in the background, in batches, and caches the result. */
+/** Cached translations are stored per video and language; the key ends with the number of lines they cover. */
+function readCached(prefix: string, n: number): string[] {
+  let best: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const len = Number(k.slice(prefix.length));
+      if (!Number.isFinite(len) || len > n || len <= best.length) continue;
+      const arr = JSON.parse(localStorage.getItem(k) || "null");
+      if (Array.isArray(arr) && arr.length === len) best = arr;
+    }
+  } catch {
+    /* ignore */
+  }
+  return best;
+}
+
+function writeCached(prefix: string, out: string[]) {
+  try {
+    const old: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) old.push(k);
+    }
+    localStorage.setItem(prefix + out.length, JSON.stringify(out));
+    old.forEach((k) => k !== prefix + out.length && localStorage.removeItem(k)); // keep only the newest
+  } catch {
+    /* storage full */
+  }
+}
+
+/**
+ * Translates every subtitle line in the background, in batches, and caches the result.
+ * While subtitles are still growing (long movies) only the NEW lines are translated.
+ * Line edits clear the cache first (see removeLineTranslations), so stale text is never reused.
+ */
 export function useLineTranslations(
   videoId: string | null,
   transcript: TranscriptItem[],
@@ -13,6 +49,7 @@ export function useLineTranslations(
   enabled: boolean,
 ): string[] {
   const [translations, setTranslations] = useState<string[]>([]);
+  const memo = useRef<{ key: string; texts: string[]; out: string[] }>({ key: "", texts: [], out: [] });
 
   useEffect(() => {
     if (!enabled || !videoId || transcript.length === 0) {
@@ -20,30 +57,32 @@ export function useLineTranslations(
       return;
     }
 
-    const key = `linguatube_ltr_${videoId}_${lang}_${transcript.length}`;
-    try {
-      const raw = localStorage.getItem(key);
-      const cached = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(cached) && cached.length === transcript.length) {
-        setTranslations(cached);
-        return;
-      }
-    } catch {
-      /* ignore */
+    const n = transcript.length;
+    const prefix = `linguatube_ltr_${videoId}_${lang}_`;
+    // start from what is already known: this run's memory (only lines whose text did not change), or the cache
+    const m = memo.current;
+    const cached = readCached(prefix, n);
+    const out: string[] = new Array(n).fill("");
+    for (let i = 0; i < n; i++) {
+      const same = m.key === prefix && m.texts[i] === transcript[i].text && m.out[i];
+      out[i] = same ? m.out[i] : cached[i] || "";
     }
+    memo.current = { key: prefix, texts: transcript.map((x) => x.text), out };
+    setTranslations(out.slice());
+    if (out.every(Boolean)) return;
 
     let cancelled = false;
-    const out: string[] = new Array(transcript.length).fill("");
-    setTranslations(out.slice());
-
     (async () => {
-      for (let i = 0; i < transcript.length; i += BATCH) {
-        const lines = transcript.slice(i, i + BATCH).map((x) => x.text);
+      const todo: number[] = [];
+      for (let i = 0; i < n; i++) if (!out[i]) todo.push(i);
+      for (let b = 0; b < todo.length; b += BATCH) {
+        const idx = todo.slice(b, b + BATCH);
+        const lines = idx.map((i) => transcript[i].text);
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             const res = await translateLines(lines, lang);
             if (cancelled) return;
-            res.forEach((r, j) => (out[i + j] = r));
+            res.forEach((r, j) => (out[idx[j]] = r));
             setTranslations(out.slice());
             break;
           } catch {
@@ -52,13 +91,7 @@ export function useLineTranslations(
           }
         }
       }
-      if (!cancelled && out.every(Boolean)) {
-        try {
-          localStorage.setItem(key, JSON.stringify(out));
-        } catch {
-          /* storage full */
-        }
-      }
+      if (!cancelled && out.every(Boolean)) writeCached(prefix, out);
     })();
 
     return () => {

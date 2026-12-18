@@ -3,14 +3,15 @@ import "./App.css";
 import { extractVideoId, findActiveSegment } from "./utils";
 import { fetchTranscript, TranscriptError } from "./api";
 import { parseTranscriptText } from "./subtitles";
-import { useWhisper, defaultQuality, type WhisperQuality } from "./useWhisper";
+import type { WhisperQuality } from "./whisper";
+import { useJobs, stateForJob, enqueue, stopJob, removeJob, attachFile } from "./jobs";
 import { useLineTranslations } from "./useLineTranslations";
 import SubtitleBar from "./components/SubtitleBar";
 import type { TranscriptItem } from "./types";
 import { useBookmarks } from "./contexts/BookmarkContext";
 import { saveVideo, loadVideo } from "./videoStore";
 import {
-  loadPartial, savePartial, clearPartial, loadPosition, savePosition, loadSync, saveSync, loadSettings, saveSettings, SUB_SCALE,
+  loadPartial, loadPosition, savePosition, loadSync, saveSync, loadSettings, saveSettings, SUB_SCALE,
   loadTargetLang, saveTargetLang, type Settings as AppSettings,
 } from "./storage";
 import type { PlayerHandle } from "./player";
@@ -23,6 +24,7 @@ import Settings from "./components/Settings";
 import RecentList from "./components/RecentList";
 import PlayerControls from "./components/PlayerControls";
 import PartialBanner from "./components/PartialBanner";
+import Queue, { JobsStrip } from "./components/Queue";
 import { useI18n } from "./contexts/I18nContext";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
@@ -161,30 +163,33 @@ function App() {
 
   const [partial, setPartial] = useState<{ doneUntil: number; total: number } | null>(null);
 
-  const whisper = useWhisper(
-    useCallback(
-      (items: TranscriptItem[]) => {
-        if (videoIdRef.current) clearPartial(videoIdRef.current);
-        setPartial(null);
-        if (items.length === 0) setFetchError(t.genEmpty);
-        else applyTranscript(items);
-      },
-      [applyTranscript, t.genEmpty],
-    ),
-    useCallback(
-      (items: TranscriptItem[], doneUntil: number, total: number) => {
-        const id = videoIdRef.current;
-        if (!id || items.length === 0) return;
-        setTranscript(items);
-        setFetchError(null);
-        cacheTranscript(id, items);
-        savePartial(id, { doneUntil, total });
-        setPartial({ doneUntil, total });
-      },
-      [cacheTranscript],
-    ),
-  );
-  const { cancel: cancelWhisper, start: startWhisper } = whisper;
+  // Subtitle jobs run in the background (src/jobs.ts); this screen only mirrors the open video's job.
+  const jobs = useJobs();
+  const myJob = jobs.find((j) => j.id === videoId);
+  const whisperState = useMemo(() => stateForJob(myJob, jobs), [myJob, jobs]);
+  const [queueOpen, setQueueOpen] = useState(false);
+
+  // Show new subtitles the moment a slice is finished.
+  const jobSig = myJob ? `${myJob.status}:${myJob.doneUntil}` : "";
+  useEffect(() => {
+    if (!videoId) return;
+    setPartial(loadPartial(videoId));
+    if (!myJob || myJob.status === "queued" || myJob.status === "needs-file") return;
+    const cached = loadCachedTranscript(videoId);
+    if (cached && cached.length > 0) {
+      setTranscript(cached);
+      setFetchError(null);
+    } else if (myJob.status === "error" && myJob.error === "empty") {
+      setFetchError(t.genEmpty);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoId, jobSig]);
+
+  // Other videos in the queue change the library list (line counts, thumbnails, saved files).
+  const allSig = jobs.map((j) => `${j.id}:${j.status}:${j.doneUntil}`).join("|");
+  useEffect(() => {
+    setLibrary(loadLibrary());
+  }, [allSig]);
 
   const flushPosition = useCallback(() => {
     const id = videoIdRef.current;
@@ -235,7 +240,6 @@ function App() {
   const openYouTube = useCallback(
     async (id: string) => {
       const token = ++loadToken.current;
-      cancelWhisper();
       releaseLocal();
       resetPlayback();
       setError(null);
@@ -263,7 +267,7 @@ function App() {
         if (token === loadToken.current) setLoading(false);
       }
     },
-    [cancelWhisper, releaseLocal, resetPlayback, errorText, cacheTranscript],
+    [releaseLocal, resetPlayback, errorText, cacheTranscript],
   );
 
   const handleLoad = useCallback(() => {
@@ -275,11 +279,11 @@ function App() {
   const startLocal = useCallback(
     (file: File, id: string) => {
       loadToken.current++;
-      cancelWhisper();
       releaseLocal();
       resetPlayback();
       setLocalUrl(URL.createObjectURL(file));
       setLocalFile(file);
+      attachFile(id, file);
       setVideoId(id);
       setStartAt(loadPosition(id));
       setUrl("");
@@ -288,7 +292,7 @@ function App() {
       setLoading(false);
       setTranscript(loadCachedTranscript(id) ?? []);
     },
-    [cancelWhisper, releaseLocal, resetPlayback],
+    [releaseLocal, resetPlayback],
   );
 
   const openPicker = useCallback(() => {
@@ -310,7 +314,6 @@ function App() {
 
   const closeVideo = useCallback(() => {
     loadToken.current++;
-    cancelWhisper();
     releaseLocal();
     resetPlayback();
     setVideoId(null);
@@ -318,7 +321,7 @@ function App() {
     setFetchError(null);
     setLoading(false);
     setUrl("");
-  }, [cancelWhisper, releaseLocal, resetPlayback]);
+  }, [releaseLocal, resetPlayback]);
 
   const closeLibrary = useCallback(() => {
     setLibraryOpen(false);
@@ -354,6 +357,7 @@ function App() {
   const handleDeleteEntry = useCallback(
     async (id: string) => {
       if (videoIdRef.current === id) closeVideo();
+      removeJob(id);
       const list = await deleteEverywhere(id);
       removeByVideo(id);
       setLibrary(list);
@@ -363,6 +367,7 @@ function App() {
 
   const handleDeleteAll = useCallback(async () => {
     closeVideo();
+    for (const j of loadLibrary()) removeJob(j.id);
     let list = loadLibrary();
     for (const e of list) {
       list = await deleteEverywhere(e.id);
@@ -399,13 +404,13 @@ function App() {
   const handleReplace = useCallback(() => {
     const id = videoIdRef.current;
     if (!id || !window.confirm(t.replaceConfirm)) return;
-    cancelWhisper();
+    removeJob(id);
     setLibrary(deleteSubtitles(id));
     setPartial(null);
     setTranscript([]);
     setFetchError(null);
     if (!isLocalId(id)) void openYouTube(id); // try the YouTube captions again
-  }, [t.replaceConfirm, cancelWhisper, openYouTube]);
+  }, [t.replaceConfirm, openYouTube]);
 
   // If the file dialog is dismissed, forget which library entry we wanted to attach to.
   useEffect(() => {
@@ -497,19 +502,19 @@ function App() {
       return;
     }
     setFetchError(null);
-    startWhisper(localFile, { quality });
-  }, [localFile, startWhisper, t.genTooBig, t.genTooBigPhone]);
+    if (videoIdRef.current) enqueue(videoIdRef.current, localFile, { quality });
+  }, [localFile, t.genTooBig, t.genTooBigPhone]);
 
   /** Pick up a stopped movie where it ended. */
   const handleContinueGenerate = useCallback(() => {
-    if (!localFile || !partial) return;
+    if (!localFile || !videoIdRef.current) return;
     setFetchError(null);
-    startWhisper(localFile, { quality: defaultQuality(), resume: { items: transcriptRef.current, from: partial.doneUntil } });
-  }, [localFile, partial, startWhisper]);
+    enqueue(videoIdRef.current, localFile);
+  }, [localFile]);
 
   const handleStopGenerate = useCallback(() => {
-    cancelWhisper();
-  }, [cancelWhisper]);
+    if (videoIdRef.current) stopJob(videoIdRef.current);
+  }, []);
 
   const handleImportText = useCallback(
     (text: string) => {
@@ -697,6 +702,17 @@ function App() {
             <path d="M21 15l-5-5L5 21" />
           </svg>
         </button>
+        <button
+          className="url-bar__icon-btn"
+          onClick={() => setQueueOpen(true)}
+          aria-label={t.queueTitle}
+          title={t.queueTitle}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M8 6h13M8 12h13M8 18h13" />
+            <path d="M3 6h.01M3 12h.01M3 18h.01" />
+          </svg>
+        </button>
         <input
           ref={fileInputRef}
           type="file"
@@ -712,6 +728,7 @@ function App() {
           {loading ? t.loading : t.load}
         </button>
       </div>
+      <JobsStrip onOpen={() => setQueueOpen(true)} />
 
       {error && (
         <div className="error-card" role="alert">
@@ -819,7 +836,7 @@ function App() {
             {transcript.length > 0 && partial && localUrl && (
               <PartialBanner
                 partial={partial}
-                state={whisper.state}
+                state={whisperState}
                 onContinue={handleContinueGenerate}
                 onStop={handleStopGenerate}
                 onSeek={handleSeek}
@@ -850,9 +867,9 @@ function App() {
                 kind={localUrl ? "local" : "youtube"}
                 loading={loading}
                 fetchError={fetchError}
-                whisper={whisper.state}
+                whisper={whisperState}
                 onGenerate={handleGenerate}
-                onCancel={cancelWhisper}
+                onCancel={handleStopGenerate}
                 onImportText={handleImportText}
                 onImportFile={handleImportFile}
               />
@@ -860,6 +877,8 @@ function App() {
           </div>
         </>
       )}
+
+      <Queue isOpen={queueOpen} onClose={() => setQueueOpen(false)} onOpenVideo={handleOpenById} />
 
       <Library
         isOpen={libraryOpen}

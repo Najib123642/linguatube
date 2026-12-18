@@ -41,11 +41,23 @@ React 19 + Vite 6 + TypeScript, no router, no state library (React state + a few
 | Review | `Quiz.tsx`, `srs.ts`, `contexts/ProgressContext` | Multiple choice + flashcards, both directions, **Leitner spaced repetition**. |
 | Library/history | `library.ts`, `Library.tsx`, `RecentList.tsx`, `videoStore.ts` | Every opened video is registered; gallery videos are stored in IndexedDB so they can be reopened. |
 | Settings/backup | `Settings.tsx`, `storage.ts` | Subtitle size, auto-pause, backup/restore JSON of **all `linguatube_*` localStorage keys**. |
-| Auto-subtitles | `useWhisper.ts`, `whisper.worker.ts`, `audio/ffmpegExtract.ts`, `PartialBanner.tsx` | See next section. |
+| Auto-subtitles | `jobs.ts` (background queue), `whisper.ts` (shared types/helpers), `whisper.worker.ts`, `audio/ffmpegExtract.ts`, `Queue.tsx` (panel + strip), `PartialBanner.tsx` | See next section. |
 | API (serverless) | `frontend/api/*.js` | `timedtext` (YouTube captions, often blocked), `translate`, `translate-batch`, `oembed`, `define`, `health`. |
 | i18n | `src/i18n/en.ts`, `fa.ts` | Every new UI string must be added to BOTH files. |
 
-localStorage keys (all prefixed `linguatube_`): `tr_<id>` (subtitles), `ltr_<id>_<lang>_<n>` (line translations), `partial_<id>` (`{doneUntil,total}` while a movie is only partly transcribed), `library`, `bookmarks`, `srs`, `pos_<id>`, `sync_<id>`, `settings`, `target_lang`, `learned_words`, `visited`. IndexedDB `linguatube/videos` holds gallery video files. Video ids for local files look like `local:<name>:<size>:<mtime>`.
+localStorage keys (all prefixed `linguatube_`): `jobs` (queue metadata, no files), `tr_<id>` (subtitles), `ltr_<id>_<lang>_<n>` (line translations), `partial_<id>` (`{doneUntil,total}` while a movie is only partly transcribed), `library`, `bookmarks`, `srs`, `pos_<id>`, `sync_<id>`, `settings`, `target_lang`, `learned_words`, `visited`. IndexedDB `linguatube/videos` holds gallery video files. Video ids for local files look like `local:<name>:<size>:<mtime>`.
+
+## Background queue (`src/jobs.ts`) — the owner's most important feature
+
+Rule: **subtitle generation must never depend on which screen/video is open.** The runner is a module-level singleton (not a React hook); `App.tsx` only mirrors the job of the open video via `useJobs()` + `stateForJob()`.
+- One job at a time, others wait (`queued`). Statuses: queued / running / stopped / needs-file / done / error. Stop keeps everything made so far.
+- After EVERY slice the runner writes the transcript (`tr_<id>`), the progress marker (`partial_<id>`) and the library line count to localStorage. App reloads the transcript from storage when the job's `doneUntil` changes, so the open video fills up live and a closed video is simply "ready" later. The runner re-reads storage before appending, so line edits made meanwhile are kept.
+- First slices are short (30 s, 60 s, 120 s, then 300 s) so the first subtitles appear in seconds, not after a 5-minute slice. ETA is measured after the first slice (model download excluded).
+- Multi-select: Queue panel (list icon next to the gallery button) has `<input multiple>`; files are keyed `local:<name>:<size>:<mtime>`.
+- Files cannot be serialised. After a reload: if the video was stored in IndexedDB (every opened video, and every finished queue job) the job **resumes by itself**; otherwise it becomes `needs-file`, and picking the same file again (Library card / Queue "Pick file" / gallery button) resumes it from the saved marker. Finished jobs call `keepFileForLater` (IndexedDB copy + thumbnail) so the video reopens from the Library with its subtitles.
+- While work runs: screen wake lock, a looping SILENT audio element + MediaSession (best-effort hint so phones do not freeze the page in the background), and a `beforeunload` warning. **Real-phone background behaviour is untested; a fully closed app cannot compute** (no free web API runs WASM while closed). It continues when reopened.
+- `useLineTranslations.ts` now translates only NEW lines while subtitles grow and keeps one cache key per video/language (it used to retranslate everything after every slice).
+- Service worker (`public/sw.js`, cache v3) precaches the shell + hashed assets on install so the first visit already works offline (wasm excluded; the browser HTTP cache serves those). Offline: gallery videos, saved subtitles, saved translations, quiz, Whisper (after the model was downloaded once) work. Needs internet: first visit, YouTube, new translations/definitions.
 
 ## The movie subtitle pipeline (most delicate part)
 
@@ -72,7 +84,8 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 ## Known gaps / not done / untested (keep honest)
 
 - Real Whisper download + inference on a real phone: untested. Real long-run stability (1–2 h, background-tab throttling, low-RAM phones): untested.
-- Possible small glitches at 300 s slice borders (a word cut in half). No overlap is used.
+- Not measured on real devices: Whisper speed, the silent-audio keep-alive trick, queue behaviour overnight.
+- Possible small glitches at slice borders (a word cut in half). No overlap is used.
 - No non-English transcription (see why above). To add it you would need a source-language selector, multilingual Whisper models and a translation path that accepts a source language.
 - YouTube captions via `/api/timedtext` are frequently blocked from Vercel IPs; the fallback is "paste subtitles" or Whisper on a gallery file. YouTube videos themselves cannot be transcribed on-device (no audio access).
 - Editing a line drops that video's cached line translations (they are re-fetched). Word timings inside a line are approximate (even split across the line).
@@ -93,3 +106,9 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - Added this file at the owner's explicit request.
 - Merged `feat/history-resume-practice` (contains `feat/word-sentence-and-library`) into `main` on the owner's explicit instruction.
 - Tested: items listed under "Testing notes". NOT tested: real Whisper on a device, very long runs, real phones.
+
+### 2026-12-18 (second change) — Claude (Sonnet 5.5): background queue, fast first subtitles, offline shell
+- **Why (owner feedback):** a big file made him wait a long time before anything usable; leaving the video/app cancelled the work; he wanted to queue several videos overnight and find them ready; he asked whether the app needs internet all the time.
+- Replaced the `useWhisper` hook with the module-level runner `jobs.ts` (see section above). Removed every `cancelWhisper()` on navigation. `useWhisper.ts` became `whisper.ts` (types + audio helpers only).
+- New `Queue.tsx` (multi-select panel + strip under the address bar), growing first slices, ETA fix, incremental line translation, SW precache (cache v3), i18n en/fa strings (`queue*`, `genQueued`).
+- Tested (fake ASR + real ffmpeg.wasm, desktop + Pixel 7): first lines after the first 30 s slice; job continues while another video is opened; finishes in background and reopens with 24 lines; 2-file queue runs in order; reload → `needs-file` → pick file → resumes without duplicates; stored video resumes by itself after reload; offline reload shows app + saved video/subtitles; regressions 90 + 34 checks. NOT tested: real Whisper/real phone background.
