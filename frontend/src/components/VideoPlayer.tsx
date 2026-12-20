@@ -73,6 +73,10 @@ export default function VideoPlayer({ videoId, onTimeUpdate, onEnded, playbackRa
       },
       play: () => playerRef.current?.playVideo?.(),
       pause: () => playerRef.current?.pauseVideo?.(),
+      duration: () => {
+        const d = Number(playerRef.current?.getDuration?.() ?? 0);
+        return Number.isFinite(d) ? d : 0;
+      },
     }),
     [],
   );

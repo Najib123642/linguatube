@@ -214,8 +214,9 @@ export default function WordPopup({
         )}
         {!result && !wordError && <span className="word-popup__loading">{t.translating}</span>}
       </div>
+      {result?.offline && <div className="word-popup__offline">{t.offlineDict}</div>}
       {result?.pronunciation && <div className="word-popup__pron" dir="ltr">{result.pronunciation}</div>}
-      {wordError && <div className="word-popup__loading" role="alert">{t.translationError}</div>}
+      {wordError && <div className="word-popup__loading" role="alert">{typeof navigator !== "undefined" && navigator.onLine === false ? t.offlineNoWord : t.translationError}</div>}
 
       {defs && defs.length > 0 && (
         <div className="word-popup__defs" dir="ltr">
@@ -247,7 +248,7 @@ export default function WordPopup({
       </div>
       <div className="word-popup__sentence word-popup__sentence--tr" style={trStyle} dir="auto">
         {sentError ? (
-          <span className="word-popup__loading" role="alert">{t.translationError}</span>
+          <span className="word-popup__loading" role="alert">{typeof navigator !== "undefined" && navigator.onLine === false ? t.offlineSentence : t.translationError}</span>
         ) : sentTr ? (
           parts.map((p, i) =>
             p.hit ? <mark key={i} className="word-popup__mark word-popup__mark--tr">{p.t}</mark> : <span key={i}>{p.t}</span>,

@@ -3,4 +3,6 @@ export interface PlayerHandle {
   seek: (time: number) => void;
   play: () => void;
   pause: () => void;
+  /** Length of the video in seconds (0 if not known yet). */
+  duration: () => number;
 }

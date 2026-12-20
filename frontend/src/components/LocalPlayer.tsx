@@ -109,6 +109,10 @@ export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate =
         void videoRef.current?.play().catch(() => {});
       },
       pause: () => videoRef.current?.pause(),
+      duration: () => {
+        const d = videoRef.current?.duration ?? 0;
+        return Number.isFinite(d) ? d : 0;
+      },
     }),
     [],
   );

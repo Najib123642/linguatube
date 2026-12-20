@@ -4,6 +4,7 @@ import { TRANSLATION_LANGS } from "../types";
 import { useI18n } from "../contexts/I18nContext";
 import { formatTime, findActiveSegment, findActiveWord } from "../utils";
 import { toSrt, safeFileName } from "../srt";
+import { parseClock } from "../subtitles";
 import { downloadText } from "../storage";
 import TranscriptWord, { type WordClick } from "./TranscriptWord";
 import WordPopup from "./WordPopup";
@@ -24,6 +25,9 @@ interface Props {
   fileBase: string;
   onReplace: () => void;
   onEditLine: (index: number, text: string | null) => void;
+  onRetime: (start: number, end: number) => void;
+  onSetLineTime: (index: number, time: number, shiftRest: boolean) => void;
+  onOpenFullText: () => void;
 }
 
 export default function TranscriptPanel({
@@ -42,6 +46,9 @@ export default function TranscriptPanel({
   fileBase,
   onReplace,
   onEditLine,
+  onRetime,
+  onSetLineTime,
+  onOpenFullText,
 }: Props) {
   const { t } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -53,6 +60,9 @@ export default function TranscriptPanel({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [editIdx, setEditIdx] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
+  const [retimeOpen, setRetimeOpen] = useState(false);
+  const [rtStart, setRtStart] = useState("");
+  const [rtEnd, setRtEnd] = useState("");
   const q = query.trim().toLowerCase();
   const hasTr = lineTranslations.some(Boolean);
   const closePopup = useCallback(() => setPopup(null), []);
@@ -162,9 +172,45 @@ export default function TranscriptPanel({
             {t.downloadSrtTr}
           </button>
         )}
+        <button className="transcript-panel__tool" onClick={onOpenFullText} title={t.fullText}>
+          {t.fullText}
+        </button>
+        <button
+          className="transcript-panel__tool"
+          onClick={() => {
+            const last = transcript[transcript.length - 1];
+            setRtStart(formatTime(transcript[0]?.start ?? 0));
+            setRtEnd(formatTime(last ? last.start + last.duration : 0));
+            setRetimeOpen((v) => !v);
+          }}
+          aria-expanded={retimeOpen}
+        >
+          {t.retime}
+        </button>
         <button className="transcript-panel__tool transcript-panel__tool--danger" onClick={onReplace}>
           {t.replaceSubs}
         </button>
+        {retimeOpen && (
+          <div className="transcript-panel__retime">
+            <span className="transcript-panel__retime-hint">{t.retimeHint}</span>
+            <label>{t.retimeFrom}
+              <input value={rtStart} onChange={(e) => setRtStart(e.target.value)} inputMode="numeric" dir="ltr" aria-label={t.retimeFrom} />
+            </label>
+            <label>{t.retimeTo}
+              <input value={rtEnd} onChange={(e) => setRtEnd(e.target.value)} inputMode="numeric" dir="ltr" aria-label={t.retimeTo} />
+            </label>
+            <button
+              className="transcript-panel__tool"
+              onClick={() => {
+                const a = parseClock(rtStart);
+                const b = parseClock(rtEnd);
+                if (Number.isFinite(a) && Number.isFinite(b) && b > a) { onRetime(a, b); setRetimeOpen(false); }
+              }}
+            >
+              {t.retimeApply}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="transcript-panel__body" ref={bodyRef} onScroll={handleScroll}>
@@ -223,6 +269,10 @@ export default function TranscriptPanel({
                     <button className="transcript-panel__tool" disabled={!editText.trim()}
                       onClick={() => { onEditLine(i, editText.trim()); setEditIdx(null); }}>{t.editSave}</button>
                     <button className="transcript-panel__tool" onClick={() => setEditIdx(null)}>{t.editCancel}</button>
+                    <button className="transcript-panel__tool" title={t.setNowHint}
+                      onClick={() => { onSetLineTime(i, currentTime, false); setEditIdx(null); }}>{t.setNow}</button>
+                    <button className="transcript-panel__tool" title={t.setNowShiftHint}
+                      onClick={() => { onSetLineTime(i, currentTime, true); setEditIdx(null); }}>{t.setNowShift}</button>
                     <button className="transcript-panel__tool transcript-panel__tool--danger"
                       onClick={() => { if (window.confirm(t.editDeleteConfirm)) { onEditLine(i, null); setEditIdx(null); } }}>
                       {t.editDelete}
