@@ -16,6 +16,8 @@ export interface TranslationResult {
   original: string;
   translated: string;
   pronunciation: string | null;
+  /** True when the answer came from the built-in offline dictionary. */
+  offline?: boolean;
 }
 
 export interface Bookmark {

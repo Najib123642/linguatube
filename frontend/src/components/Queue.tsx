@@ -82,7 +82,7 @@ export default function Queue({ isOpen, onClose, onOpenVideo }: Props) {
       case "stopped": return `${t.queueStopped}${j.total ? ` · ${Math.round((j.doneUntil / j.total) * 100)}%` : ""}`;
       case "needs-file": return t.queueNeedsFile;
       case "done": return t.queueDone;
-      case "error": return j.error === "empty" ? t.genEmpty : j.error === "storage" ? t.storageFull : j.error === "decode" ? t.genErrDecode : j.error === "no-audio" ? t.genErrNoAudio : t.genErrModel;
+      case "error": return j.error === "pick-track" ? t.trackNeedChoice : j.error === "empty" ? t.genEmpty : j.error === "storage" ? t.storageFull : j.error === "decode" ? t.genErrDecode : j.error === "no-audio" ? t.genErrNoAudio : t.genErrModel;
     }
   };
 

@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import "./App.css";
 import { extractVideoId, findActiveSegment } from "./utils";
 import { fetchTranscript, TranscriptError } from "./api";
-import { parseTranscriptText } from "./subtitles";
+import { parseTranscriptText, spreadLines } from "./subtitles";
 import type { WhisperQuality } from "./whisper";
 import { useJobs, stateForJob, enqueue, stopJob, removeJob, attachFile } from "./jobs";
 import { useLineTranslations } from "./useLineTranslations";
@@ -28,6 +28,10 @@ import Queue, { JobsStrip } from "./components/Queue";
 import { useI18n } from "./contexts/I18nContext";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
+import AudioTrackPicker from "./components/AudioTrackPicker";
+import { useAudioTrack } from "./useAudioTrack";
+import { prefetchDictionary } from "./dict";
+import FullText from "./components/FullText";
 import TranscriptHelper from "./components/TranscriptHelper";
 import TranscriptPanel from "./components/TranscriptPanel";
 import Header from "./components/Header";
@@ -168,6 +172,8 @@ function App() {
   const myJob = jobs.find((j) => j.id === videoId);
   const whisperState = useMemo(() => stateForJob(myJob, jobs), [myJob, jobs]);
   const [queueOpen, setQueueOpen] = useState(false);
+  useEffect(() => { prefetchDictionary(); }, []);
+  const audio = useAudioTrack(localUrl ? videoId : null, localFile);
 
   // Show new subtitles the moment a slice is finished.
   const jobSig = myJob ? `${myJob.status}:${myJob.doneUntil}` : "";
@@ -321,7 +327,28 @@ function App() {
     setFetchError(null);
     setLoading(false);
     setUrl("");
+    setMobileTab("home");
   }, [releaseLocal, resetPlayback]);
+
+  /* Back to the home screen. An opened video adds one history entry, so the phone's Back button
+     (and the Home button below) both lead home instead of leaving the app. */
+  const hadVideo = useRef(false);
+  useEffect(() => {
+    if (videoId && !hadVideo.current) {
+      try { history.pushState({ lt: 1 }, ""); } catch { /* ignore */ }
+    }
+    hadVideo.current = !!videoId;
+  }, [videoId]);
+  useEffect(() => {
+    const onPop = () => { if (videoIdRef.current) closeVideo(); };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [closeVideo]);
+  const goHome = useCallback(() => {
+    if (history.state?.lt) history.back(); // popstate closes the video
+    else closeVideo();
+    window.scrollTo?.({ top: 0 });
+  }, [closeVideo]);
 
   const closeLibrary = useCallback(() => {
     setLibraryOpen(false);
@@ -400,6 +427,33 @@ function App() {
     removeLineTranslations(id);
     applyTranscript(items);
   }, [applyTranscript]);
+
+  // Re-spread all lines evenly between two times (for lyrics pasted without times).
+  const handleRetime = useCallback((start: number, end: number) => {
+    const items = transcriptRef.current;
+    if (items.length === 0 || !(end > start)) return;
+    const spread = spreadLines(items.map((x) => ({ text: x.text })), start, end);
+    applyTranscript(spread);
+  }, [applyTranscript]);
+
+  // Make line `index` start at `time` (the playing position). With `shiftRest`, every later line moves by the same amount.
+  const handleSetLineTime = useCallback((index: number, time: number, shiftRest: boolean) => {
+    const items = transcriptRef.current.map((x) => ({ ...x }));
+    if (!items[index]) return;
+    const at = Math.max(0, Math.round(time * 10) / 10);
+    const delta = at - items[index].start;
+    items[index].start = at;
+    if (shiftRest) for (let j = index + 1; j < items.length; j++) items[j].start = Math.max(0, Math.round((items[j].start + delta) * 10) / 10);
+    const fit = (j: number) => {
+      const next = items[j + 1];
+      if (next && next.start > items[j].start) items[j].duration = Math.min(Math.max(next.start - items[j].start, 0.5), 12);
+    };
+    if (index > 0) fit(index - 1);
+    fit(index);
+    applyTranscript(items);
+  }, [applyTranscript]);
+
+  const [fullTextOpen, setFullTextOpen] = useState(false);
 
   const handleReplace = useCallback(() => {
     const id = videoIdRef.current;
@@ -518,7 +572,7 @@ function App() {
 
   const handleImportText = useCallback(
     (text: string) => {
-      const items = parseTranscriptText(text);
+      const items = parseTranscriptText(text, playerRef.current?.duration() ?? 0);
       if (items.length === 0) return false;
       applyTranscript(items);
       return true;
@@ -655,10 +709,11 @@ function App() {
 
   const handleMobileTabChange = useCallback((tab: string) => {
     setMobileTab(tab);
+    if (tab === "home") { if (videoIdRef.current) goHome(); return; }
     if (tab === "library") setLibraryOpen(true);
     if (tab === "bookmarks") setBookmarksOpen(true);
     if (tab === "quiz") setQuizOpen(true);
-  }, []);
+  }, [goHome]);
 
   const libraryTitles = useMemo(
     () => Object.fromEntries(library.map((e) => [e.id, e.title])) as Record<string, string>,
@@ -666,7 +721,7 @@ function App() {
   );
   const fileBase = (videoId && libraryTitles[videoId]) || videoId || "subtitles";
 
-  const lineTranslations = useLineTranslations(videoId, transcript, targetLang, showLineTr);
+  const lineTranslations = useLineTranslations(videoId, transcript, targetLang, showLineTr || fullTextOpen);
 
   const totalWords = transcript.reduce(
     (sum, item) => sum + item.text.split(/\s+/).filter(Boolean).length, 0
@@ -678,7 +733,7 @@ function App() {
 
   return (
     <div className={`app${videoId ? " app--video" : ""}`}>
-      <Header onOpenLibrary={() => setLibraryOpen(true)} onOpenSettings={() => setSettingsOpen(true)} onOpenBookmarks={() => setBookmarksOpen(true)} onOpenQuiz={() => setQuizOpen(true)} />
+      <Header inVideo={!!videoId} onHome={goHome} onOpenLibrary={() => setLibraryOpen(true)} onOpenSettings={() => setSettingsOpen(true)} onOpenBookmarks={() => setBookmarksOpen(true)} onOpenQuiz={() => setQuizOpen(true)} />
 
       <div className="url-bar">
         <input
@@ -798,6 +853,8 @@ function App() {
                     onEnded={handleEnded}
                     playbackRate={playbackSpeed}
                     startAt={startAt}
+                    audioUrl={audio.audioUrl}
+                    nativeTrack={audio.nativeTrack}
                   />
                 ) : (
                   <VideoPlayer
@@ -817,6 +874,17 @@ function App() {
                   syncOffset={syncOffset}
                   translations={lineTranslations}
                   showTranslation={showLineTr}
+                />
+              )}
+              {localUrl && (
+                <AudioTrackPicker
+                  tracks={audio.tracks}
+                  current={audio.current}
+                  onSelect={audio.select}
+                  progress={audio.progress}
+                  failed={audio.failed}
+                  needsChoice={audio.needsChoice}
+                  hasSubtitles={transcript.length > 0}
                 />
               )}
               <PlayerControls
@@ -860,6 +928,9 @@ function App() {
                 fileBase={fileBase}
                 onReplace={handleReplace}
                 onEditLine={handleEditLine}
+                onRetime={handleRetime}
+                onSetLineTime={handleSetLineTime}
+                onOpenFullText={() => setFullTextOpen(true)}
               />
             ) : (
               <TranscriptHelper
@@ -869,6 +940,7 @@ function App() {
                 fetchError={fetchError}
                 whisper={whisperState}
                 onGenerate={handleGenerate}
+                needsTrackChoice={audio.needsChoice}
                 onCancel={handleStopGenerate}
                 onImportText={handleImportText}
                 onImportFile={handleImportFile}
@@ -877,6 +949,15 @@ function App() {
           </div>
         </>
       )}
+
+      <FullText
+        isOpen={fullTextOpen}
+        onClose={() => setFullTextOpen(false)}
+        transcript={transcript}
+        translations={lineTranslations}
+        targetLang={targetLang}
+        fileBase={fileBase}
+      />
 
       <Queue isOpen={queueOpen} onClose={() => setQueueOpen(false)} onOpenVideo={handleOpenById} />
 

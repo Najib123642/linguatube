@@ -53,7 +53,30 @@ export async function loadVideo(id: string): Promise<File | null> {
   }
 }
 
+/** An extracted audio track (MP3) of a video, kept so it is not rebuilt every time. */
+export async function saveAudio(id: string, track: number, blob: Blob): Promise<void> {
+  try {
+    await run("readwrite", (s) => s.put(blob, `${id}#a${track}`));
+  } catch {
+    /* best effort */
+  }
+}
+
+export async function loadAudio(id: string, track: number): Promise<Blob | null> {
+  try {
+    const b = await run<any>("readonly", (s) => s.get(`${id}#a${track}`));
+    return b instanceof Blob ? b : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteVideo(id: string): Promise<void> {
+  try {
+    await run("readwrite", (s) => s.delete(IDBKeyRange.bound(`${id}#a`, `${id}#a\uffff`)));
+  } catch {
+    /* none */
+  }
   try {
     await run("readwrite", (s) => s.delete(id));
   } catch {

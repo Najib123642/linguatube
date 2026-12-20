@@ -34,9 +34,10 @@ React 19 + Vite 6 + TypeScript, no router, no state library (React state + a few
 | Area | Files | Notes |
 |---|---|---|
 | App shell | `src/App.tsx` | Owns video, transcript, library, partial-subtitle state; wires everything. Large file. |
-| Players | `components/VideoPlayer.tsx` (YouTube IFrame), `LocalPlayer.tsx` (`<video>` for gallery files) | Both expose `PlayerHandle {seek, play, pause}` from `player.ts`. YouTube uses `fs:0` (own fullscreen). |
+| Players | `components/VideoPlayer.tsx` (YouTube IFrame), `LocalPlayer.tsx` (`<video>` for gallery files) | Both expose `PlayerHandle {seek, play, pause, duration}` from `player.ts`. YouTube uses `fs:0` (own fullscreen). |
 | Transcript | `TranscriptPanel`, `TranscriptWord`, `TranscriptHelper`, `SubtitleBar`, `srt.ts`, `subtitles.ts` | Search, SRT export, **line editing/deleting**, paste-your-own-subtitles parser. |
-| Word tools | `WordPopup` (portal), `api.ts`, `tts.ts`, `api/define.js` | Word + sentence translation, dictionary definition (dictionaryapi.dev proxy), browser TTS. |
+| Word tools | `WordPopup` (portal), `api.ts`, `dict.ts`, `data/en-fa.json`, `tts.ts`, `api/define.js` | Word + sentence translation, dictionary definition (dictionaryapi.dev proxy), browser TTS. **Offline dictionary** (see below). |
+| Full text / lyrics | `components/FullText.tsx`, `subtitles.ts` (`parsePlainLines`, `spreadLines`), `TranscriptPanel` (Retime, Set to now) | See "Lyrics, full text, home" below. |
 | Saved words | `contexts/BookmarkContext`, `BookmarkPanel` | Per-video / all scope, CSV export, **per-word note**. |
 | Review | `Quiz.tsx`, `srs.ts`, `contexts/ProgressContext` | Multiple choice + flashcards, both directions, **Leitner spaced repetition**. |
 | Library/history | `library.ts`, `Library.tsx`, `RecentList.tsx`, `videoStore.ts` | Every opened video is registered; gallery videos are stored in IndexedDB so they can be reopened. |
@@ -46,6 +47,19 @@ React 19 + Vite 6 + TypeScript, no router, no state library (React state + a few
 | i18n | `src/i18n/en.ts`, `fa.ts` | Every new UI string must be added to BOTH files. |
 
 localStorage keys (all prefixed `linguatube_`): `jobs` (queue metadata, no files), `tr_<id>` (subtitles), `ltr_<id>_<lang>_<n>` (line translations), `partial_<id>` (`{doneUntil,total}` while a movie is only partly transcribed), `library`, `bookmarks`, `srs`, `pos_<id>`, `sync_<id>`, `settings`, `target_lang`, `learned_words`, `visited`. IndexedDB `linguatube/videos` holds gallery video files. Video ids for local files look like `local:<name>:<size>:<mtime>`.
+
+## Offline dictionary (`src/dict.ts`, `src/data/en-fa.json`)
+
+- Why: translation needs internet; offline word taps must still give something. Online behaviour is unchanged (`/api/translate`); the dictionary is only used when `navigator.onLine` is false or the request fails/times out (10 s). Only English → Persian (`fa`) exists; other target languages fail with a clear "needs internet" text.
+- Data: ~36k English words → up to 5 Persian meanings each (`"m1|m2|..."`, shorter first, Arabic ي/ك normalised to ی/ک), key `"_"` holds the attribution. Source: npm `english-persian-dictionary@1.1.0` by Amir Shokri, **Apache-2.0** (https://github.com/openderock/english-persian-dictionary). Keep the attribution. 1.47 MB raw / ~475 KB gzip; loaded lazily as a separate asset (`?url`), prefetched when idle at app start so the service worker keeps it (verified in test).
+- `lookupOffline` tries plural/verb stems (`stars`→`star`, `loved`→`love`, `running`→`run`) and ~100 irregular forms. Quality is dictionary-grade (no context), the popup shows an "Offline dictionary" tag.
+- `api.ts` also keeps every successful online word/sentence answer on the device (`linguatube_wcache` cap 3000, `linguatube_scache` cap 600) so previously seen words/sentences work offline too. Sentence translation of NEW sentences offline is impossible (no free offline MT) — known gap.
+
+## Lyrics, full text, home
+
+- **Plain text / lyrics import**: `parseTranscriptText(text, duration)` — SRT/VTT or "0:05 text" as before; otherwise every non-empty line becomes a subtitle, `[Chorus]`/`(Verse)` marker lines are skipped, and lines are spread over the video length (`spreadLines`: weight = characters + 8, +20 after a blank line). Times are an ESTIMATE. Fine-tune with **Retime** (spread between two times) and, in line-edit mode, **Set to now** / **Now + following** (uses the playing position). Reason: Whisper cannot transcribe songs well, so the owner pastes the lyrics himself.
+- **Full text** (`FullText.tsx`, tools row → "Full text"): tabs English / translation / both line by line; copy and `.txt` download. It enables `useLineTranslations` even if line translation is off; untranslated lines (offline) are simply missing and a progress note is shown.
+- **Home**: `Header` shows a Home button while a video is open and the logo name is clickable; the mobile "Home" tab and the phone Back button also leave the video (opening a video pushes one `history` entry `{lt:1}`; `popstate` → `closeVideo()`; `goHome` does `history.back()` when that entry exists).
 
 ## Background queue (`src/jobs.ts`) — the owner's most important feature
 
@@ -58,6 +72,14 @@ Rule: **subtitle generation must never depend on which screen/video is open.** T
 - While work runs: screen wake lock, a looping SILENT audio element + MediaSession (best-effort hint so phones do not freeze the page in the background), and a `beforeunload` warning. **Real-phone background behaviour is untested; a fully closed app cannot compute** (no free web API runs WASM while closed). It continues when reopened.
 - `useLineTranslations.ts` now translates only NEW lines while subtitles grow and keeps one cache key per video/language (it used to retranslate everything after every slice).
 - Service worker (`public/sw.js`, cache v3) precaches the shell + hashed assets on install so the first visit already works offline (wasm excluded; the browser HTTP cache serves those). Offline: gallery videos, saved subtitles, saved translations, quiz, Whisper (after the model was downloaded once) work. Needs internet: first visit, YouTube, new translations/definitions.
+
+## Multiple audio languages (dubbed movies)
+
+Problem the owner hit: a movie with Persian (default) + English audio. Browsers play only the default track, and the pipeline used to decode `0:a:0`, so Whisper (English-only) got Persian speech.
+- `audio/ffmpegExtract.ts`: `parseAudioTracks` (reads `Stream #0:N(lang): Audio` + `title` from `ffmpeg -i`), `findEnglishTrack` (lang eng/en or title contains English/انگلیسی), `probeAudioTracks`, `extractTrackToMp3` (64 kbps mono libmp3lame), `openFfmpegSource(file, onLoaded, track|"auto")`.
+- Subtitles: the job uses ffmpeg FIRST for every file (browser `decodeAudioData` only as a fallback for small files when ffmpeg fails). Track = the one the learner chose (`linguatube_track_<id>`), else the English track if the file marks one, else (several tracks, none English) the job fails with `pick-track` and the UI asks the learner to choose (Generate is disabled; Queue shows the reason). One-track files behave as before.
+- Playback: `useAudioTrack.ts` + `AudioTrackPicker.tsx` (chips under the player, only when >1 track). Safari switches natively via `video.audioTracks`; every other browser gets the chosen track extracted once to MP3 (progress shown, cached in IndexedDB key `<id>#a<track>`, deleted with the video) and played by a hidden `<audio>` kept in sync with the muted video (`LocalPlayer.tsx`: play/pause/seek/rate/volume + drift correction in the rAF tick).
+- Changing the audio language does NOT redo existing subtitles; use "Replace subtitles" for that.
 
 ## The movie subtitle pipeline (most delicate part)
 
@@ -86,7 +108,9 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - Real Whisper download + inference on a real phone: untested. Real long-run stability (1–2 h, background-tab throttling, low-RAM phones): untested.
 - Not measured on real devices: Whisper speed, the silent-audio keep-alive trick, queue behaviour overnight.
 - Possible small glitches at slice borders (a word cut in half). No overlap is used.
+- Multi-track extraction of a 2-hour movie to MP3 is untested on real phones (speed/memory); the picture and the extra audio can drift slightly on very long videos (corrected every frame when >0.25 s).
 - No non-English transcription (see why above). To add it you would need a source-language selector, multilingual Whisper models and a translation path that accepts a source language.
+- Offline: new sentences cannot be translated, the dictionary is English→Persian only and context-free. Lyric timing is an estimate (not audio alignment).
 - YouTube captions via `/api/timedtext` are frequently blocked from Vercel IPs; the fallback is "paste subtitles" or Whisper on a gallery file. YouTube videos themselves cannot be transcribed on-device (no audio access).
 - Editing a line drops that video's cached line translations (they are re-fetched). Word timings inside a line are approximate (even split across the line).
 - Data lives only in the browser; clearing site data loses it unless the user used Settings → backup.
@@ -112,3 +136,14 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - Replaced the `useWhisper` hook with the module-level runner `jobs.ts` (see section above). Removed every `cancelWhisper()` on navigation. `useWhisper.ts` became `whisper.ts` (types + audio helpers only).
 - New `Queue.tsx` (multi-select panel + strip under the address bar), growing first slices, ETA fix, incremental line translation, SW precache (cache v3), i18n en/fa strings (`queue*`, `genQueued`).
 - Tested (fake ASR + real ffmpeg.wasm, desktop + Pixel 7): first lines after the first 30 s slice; job continues while another video is opened; finishes in background and reopens with 24 lines; 2-file queue runs in order; reload → `needs-file` → pick file → resumes without duplicates; stored video resumes by itself after reload; offline reload shows app + saved video/subtitles; regressions 90 + 34 checks. NOT tested: real Whisper/real phone background.
+
+### 2026-12-18 (third change) — Claude (Sonnet 5.5): audio language selection
+- **Why (owner feedback):** his video has two audio languages with Persian as default; he needed English subtitles and English audio.
+- Added track detection, English auto-pick for subtitles, the picker, synced extra-audio playback, `pick-track` error flow (see section above). Job entries store `track`.
+- Tested (fake ASR reports the dominant frequency of the audio it receives, 2-track mp4 with 300 Hz Persian / 800 Hz English): auto English = 800 Hz; explicit Persian = 300 Hz; no-English file → alert + disabled button + queue message; extra audio muted-video sync/pause/seek; audio cached and restored after reload; regressions 90+34+18+4. NOT tested: Safari native switching, real phones, 2-hour movies.
+
+### 2026-12-20 — Claude (Sonnet 5.5): home button, offline dictionary, lyrics import, full text, merge to main
+- **Why (owner feedback):** no way back to the home screen from an open video (had to kill the app); translation failed offline; Whisper failed on a song and he wanted to give his own lyrics; wanted the whole text in English / Persian / both.
+- Added: Home button + history/Back handling; offline dictionary + persistent word/sentence caches; plain-text/lyrics import with automatic timing, Retime, Set to now / Now + following; Full text modal with 3 layouts (copy/download); `PlayerHandle.duration`. i18n en/fa for all of it.
+- Merged `feat/audio-tracks` + this branch into `main` on the owner's explicit instruction ("مارج کن … تا در لینک اصلی بیاید").
+- Tested (Playwright, built app via stub server, desktop + Pixel 7, 35 checks): lyrics → timed lines, markers skipped, Retime, Now + following, Full text 3 tabs + download, dictionary cached by the service worker, offline word popup shows dictionary meaning with tag (incl. plural), Home button / browser Back / mobile Home tab leave the video; regressions 90 + 34 + 18 + 4 + 17 + offline reload all pass. NOT tested: real phone Back-gesture behaviour in an installed PWA, real Whisper, offline use on a real phone.

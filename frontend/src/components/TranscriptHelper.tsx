@@ -10,6 +10,8 @@ interface Props {
   /** Error key/message for the YouTube fetch (already user-facing). */
   fetchError: string | null;
   whisper: WhisperState;
+  /** The video has several audio languages and none is English: choose one first. */
+  needsTrackChoice?: boolean;
   onGenerate: (quality: WhisperQuality) => void;
   onCancel: () => void;
   onImportText: (text: string) => boolean;
@@ -21,6 +23,7 @@ export default function TranscriptHelper({
   loading,
   fetchError,
   whisper,
+  needsTrackChoice,
   onGenerate,
   onCancel,
   onImportText,
@@ -107,7 +110,7 @@ export default function TranscriptHelper({
                   </button>
                 ))}
               </div>
-              <button className="transcript-helper__btn" onClick={() => onGenerate(quality)}>
+              <button className="transcript-helper__btn" disabled={needsTrackChoice} onClick={() => onGenerate(quality)}>
                 {t.genButton}
               </button>
             </>
@@ -121,7 +124,7 @@ export default function TranscriptHelper({
 
           {whisper.phase === "error" && (
             <div className="transcript-helper__error" role="alert">
-              {whisper.error === "decode" ? t.genErrDecode : whisper.error === "no-audio" ? t.genErrNoAudio : whisper.error === "storage" ? t.storageFull : whisper.error === "empty" ? t.genEmpty : t.genErrModel}
+              {whisper.error === "pick-track" ? t.trackNeedChoice : whisper.error === "decode" ? t.genErrDecode : whisper.error === "no-audio" ? t.genErrNoAudio : whisper.error === "storage" ? t.storageFull : whisper.error === "empty" ? t.genEmpty : t.genErrModel}
             </div>
           )}
         </div>

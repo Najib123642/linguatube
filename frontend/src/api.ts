@@ -1,5 +1,6 @@
 import type { TranscriptItem, TranslationResult } from "./types";
 import { fromJson3 } from "./subtitles";
+import { lookupOffline } from "./dict";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
 
@@ -61,6 +62,35 @@ async function waitForRateLimit(): Promise<void> {
   lastRequestTime = Date.now();
 }
 
+/* Every successful online answer is also kept on the device (small, capped), so the same word or
+   sentence still works with no internet later. */
+const WORD_KEY = "linguatube_wcache";
+const SENT_KEY = "linguatube_scache";
+
+function readCache<T>(key: string): Record<string, T> {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCache<T>(key: string, k: string, value: T, cap: number) {
+  try {
+    const all = readCache<T>(key);
+    delete all[k];
+    all[k] = value; // newest last
+    const keys = Object.keys(all);
+    for (let i = 0; i < keys.length - cap; i++) delete all[keys[i]];
+    localStorage.setItem(key, JSON.stringify(all));
+  } catch {
+    /* storage full */
+  }
+}
+
+const offlineNow = () => typeof navigator !== "undefined" && navigator.onLine === false;
+
 export async function translateWord(
   text: string,
   targetLang: string = "fa"
@@ -68,24 +98,39 @@ export async function translateWord(
   const normalized = text.toLowerCase().trim();
   const key = `${normalized}:${targetLang}`;
 
-  const cached = translationCache.get(key);
+  const cached = translationCache.get(key) ?? readCache<TranslationResult>(WORD_KEY)[key];
   if (cached) return cached;
 
-  await waitForRateLimit();
+  const fromDictionary = async (): Promise<TranslationResult | null> => {
+    const m = await lookupOffline(normalized, targetLang);
+    return m ? { original: normalized, translated: m, pronunciation: null, offline: true } : null;
+  };
 
-  const res = await fetch(`${API_BASE}/translate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: normalized, targetLang }),
-  });
-
-  if (!res.ok) {
-    throw new Error("Translation failed");
+  if (offlineNow()) {
+    const d = await fromDictionary();
+    if (d) return d;
+    throw new Error("offline");
   }
 
-  const result: TranslationResult = await res.json();
-  translationCache.set(key, result);
-  return result;
+  try {
+    await waitForRateLimit();
+    const res = await fetch(`${API_BASE}/translate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: normalized, targetLang }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error("Translation failed");
+    const result: TranslationResult = await res.json();
+    translationCache.set(key, result);
+    writeCache(WORD_KEY, key, result, 3000);
+    return result;
+  } catch (err) {
+    // online translator unreachable or failing: the built-in dictionary still helps
+    const d = await fromDictionary();
+    if (d) return d;
+    throw err;
+  }
 }
 
 export async function translateLines(lines: string[], targetLang: string): Promise<string[]> {
@@ -105,11 +150,13 @@ const sentenceCache = new Map<string, string>();
 /** Translate one sentence on demand (cached). */
 export async function translateSentence(text: string, targetLang: string): Promise<string> {
   const key = `${targetLang}:${text}`;
-  const hit = sentenceCache.get(key);
+  const hit = sentenceCache.get(key) ?? readCache<string>(SENT_KEY)[key];
   if (hit) return hit;
+  if (offlineNow()) throw new Error("offline");
   const [translated] = await translateLines([text], targetLang);
   if (!translated) throw new Error("Translation failed");
   sentenceCache.set(key, translated);
+  writeCache(SENT_KEY, key, translated, 600);
   return translated;
 }
 

@@ -1,7 +1,7 @@
 import type { TranscriptItem } from "./types";
 
 /** "01:02:03,500" | "02:03.5" | "1:05" -> seconds */
-function parseClock(s: string): number {
+export function parseClock(s: string): number {
   const parts = s.trim().replace(",", ".").split(":").map(parseFloat);
   if (parts.some((n) => Number.isNaN(n))) return NaN;
   return parts.reduce((acc, n) => acc * 60 + n, 0);
@@ -78,11 +78,53 @@ function parseYouTubeCopy(text: string): TranscriptItem[] {
   });
 }
 
-/** Accepts .srt, .vtt, or text copied from YouTube's "Show transcript" panel. */
-export function parseTranscriptText(raw: string): TranscriptItem[] {
+/**
+ * Spreads lines over [start, end]: longer lines (and lines after a blank line, i.e. a new verse)
+ * get more time. Times are an estimate — the person can fine-tune them in the transcript.
+ */
+export function spreadLines(
+  lines: { text: string; gap?: boolean }[],
+  start: number,
+  end: number,
+): TranscriptItem[] {
+  if (lines.length === 0) return [];
+  const span = Math.max(end - start, lines.length * 1.5);
+  const weights = lines.map((l) => l.text.length + 8 + (l.gap ? 20 : 0));
+  const total = weights.reduce((a, b) => a + b, 0);
+  let at = start;
+  return lines.map((l, i) => {
+    const dur = (weights[i] / total) * span;
+    const item = { text: l.text, start: Math.round(at * 10) / 10, duration: Math.max(0.8, Math.round(dur * 10) / 10) };
+    at += dur;
+    return item;
+  });
+}
+
+/** Plain text / lyrics (no times): one line per row, "[Chorus]"-style markers skipped. */
+function parsePlainLines(text: string, videoDuration: number): TranscriptItem[] {
+  const lines: { text: string; gap?: boolean }[] = [];
+  let gap = false;
+  for (const raw of text.split("\n")) {
+    const line = cleanText(raw);
+    if (!line) { gap = lines.length > 0; continue; }
+    if (/^[\[(].*[\])]:?$/.test(line)) { gap = true; continue; } // [Verse 1], (Chorus)
+    lines.push({ text: line, gap });
+    gap = false;
+  }
+  if (lines.length === 0) return [];
+  const end = videoDuration > 5 ? videoDuration : lines.length * 4;
+  return spreadLines(lines, 0, end);
+}
+
+/**
+ * Accepts .srt, .vtt, text copied from YouTube's "Show transcript" panel, or plain text / lyrics
+ * without any times (spread over the video; `videoDuration` in seconds, if known).
+ */
+export function parseTranscriptText(raw: string, videoDuration = 0): TranscriptItem[] {
   const text = raw.replace(/^﻿/, "").replace(/\r\n?/g, "\n").trim();
   if (!text) return [];
-  const items = CUE_RE.test(text) ? parseCues(text) : parseYouTubeCopy(text);
+  let items = CUE_RE.test(text) ? parseCues(text) : parseYouTubeCopy(text);
+  if (items.length === 0) return parsePlainLines(text, videoDuration);
   return items.sort((a, b) => a.start - b.start);
 }
 

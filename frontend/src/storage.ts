@@ -73,8 +73,29 @@ export function clearPartial(id: string) {
 }
 
 /** Remove everything per-video that is not the transcript itself. */
+const TRACK = "linguatube_track_";
+
+/** The audio language the learner picked for a video (ffmpeg audio index), or null = not chosen. */
+export function loadTrack(id: string): number | null {
+  try {
+    const v = localStorage.getItem(TRACK + id);
+    return v == null ? null : Number(v);
+  } catch {
+    return null;
+  }
+}
+
+export function saveTrack(id: string, track: number) {
+  try {
+    localStorage.setItem(TRACK + id, String(track));
+  } catch {
+    /* ignore */
+  }
+}
+
 export function clearVideoExtras(id: string) {
   try {
+    localStorage.removeItem(TRACK + id);
     localStorage.removeItem(POS + id);
     localStorage.removeItem(SYNC + id);
     localStorage.removeItem(PARTIAL + id);

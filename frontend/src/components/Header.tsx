@@ -2,18 +2,28 @@ import { useTheme } from "../contexts/ThemeContext";
 import { useI18n } from "../contexts/I18nContext";
 
 interface Props {
+  inVideo?: boolean;
+  onHome?: () => void;
   onOpenLibrary: () => void;
   onOpenSettings: () => void;
   onOpenBookmarks: () => void;
   onOpenQuiz: () => void;
 }
 
-export default function Header({ onOpenLibrary, onOpenSettings, onOpenBookmarks, onOpenQuiz }: Props) {
+export default function Header({ inVideo, onHome, onOpenLibrary, onOpenSettings, onOpenBookmarks, onOpenQuiz }: Props) {
   const { theme, toggleTheme } = useTheme();
   const { t, lang, toggleLang } = useI18n();
 
   return (
     <header className="header" role="banner">
+      {inVideo && onHome && (
+        <button className="header__btn header__btn--wide header__home" onClick={onHome} aria-label={t.home} title={t.home}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 11l9-8 9 8" /><path d="M5 10v10h5v-6h4v6h5V10" />
+          </svg>
+          <span className="header__btn-label">{t.home}</span>
+        </button>
+      )}
       <svg className="header__icon" viewBox="0 0 28 28" fill="none" aria-hidden="true">
         <defs>
           <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
@@ -25,7 +35,7 @@ export default function Header({ onOpenLibrary, onOpenSettings, onOpenBookmarks,
         <polygon points="10,8 22,14 10,20" fill="white" />
         <rect x="6" y="19" width="16" height="2" rx="1" fill="white" opacity="0.6" />
       </svg>
-      <span className="header__name">{t.appName}</span>
+      <span className="header__name" onClick={onHome} style={onHome && inVideo ? { cursor: "pointer" } : undefined}>{t.appName}</span>
       <div className="header__controls">
         <button
           className="header__btn header__btn--wide"

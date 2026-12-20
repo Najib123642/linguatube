@@ -3,7 +3,8 @@
  *
  * The file is mounted with WORKERFS, which reads it lazily from disk: it is never
  * copied into memory. Each call to `get()` decodes one slice to 16 kHz mono PCM.
- * ffmpeg handles mkv/mp4/avi/mov/webm and codecs the browser itself cannot decode (AC3, DTS…).
+ * ffmpeg handles mkv/mp4/avi/mov/webm and codecs the browser itself cannot decode (AC3, DTS…),
+ * and it can pick ANY audio track (dubbed movies carry several languages).
  */
 import { FFmpeg } from "@ffmpeg/ffmpeg";
 import coreURL from "@ffmpeg/core?url";
@@ -11,7 +12,21 @@ import wasmURL from "@ffmpeg/core/wasm?url";
 
 const SAMPLE_RATE = 16000;
 
+export interface AudioTrackInfo {
+  /** Position among the audio streams (what ffmpeg calls 0:a:N). */
+  index: number;
+  /** ISO 639 code from the file ("eng", "per"...) or "" when missing. */
+  lang: string;
+  title: string;
+  codec: string;
+  isDefault: boolean;
+}
+
 export interface AudioSource {
+  /** All audio tracks of the file. */
+  tracks: AudioTrackInfo[];
+  /** The track this source decodes. */
+  track: number;
   /** Length in seconds, or null if the container does not say. */
   duration: number | null;
   /** Seconds of audio per `get()` call. */
@@ -27,13 +42,46 @@ function parseDuration(log: string): number | null {
   return Number.isFinite(d) && d > 0 ? d : null;
 }
 
-export async function openFfmpegSource(file: File, onLoaded?: () => void): Promise<AudioSource> {
+/** Reads the "Stream #0:1(eng): Audio: ac3 … (default)" lines (and their title) out of `ffmpeg -i` output. */
+export function parseAudioTracks(log: string): AudioTrackInfo[] {
+  const out: AudioTrackInfo[] = [];
+  let last: AudioTrackInfo | null = null;
+  for (const line of log.split("\n")) {
+    const st = /Stream #\d+:\d+(?:\[[^\]]*\])?(?:\((\w*)\))?[^:]*:\s*(\w+):\s*(\w+)/.exec(line);
+    if (st) {
+      if (st[2] === "Audio") {
+        const lang = (st[1] || "").toLowerCase();
+        last = { index: out.length, lang: lang === "und" ? "" : lang, title: "", codec: st[3], isDefault: /\(default\)/.test(line) };
+        out.push(last);
+      } else last = null;
+      continue;
+    }
+    const ti = /^\s+title\s*:\s*(.+)$/.exec(line);
+    if (ti && last && !last.title) last.title = ti[1].trim();
+  }
+  return out;
+}
+
+const ENGLISH = new Set(["eng", "en", "english"]);
+
+/** The English track, if the file says which one it is (language tag or title). */
+export function findEnglishTrack(tracks: AudioTrackInfo[]): number | null {
+  const byLang = tracks.find((t) => ENGLISH.has(t.lang));
+  if (byLang) return byLang.index;
+  const byTitle = tracks.find((t) => /\benglish\b|\beng\b|انگلیسی|انگلیسي/i.test(t.title));
+  return byTitle ? byTitle.index : null;
+}
+
+/** The track the file plays by itself. */
+export const defaultTrack = (tracks: AudioTrackInfo[]) => tracks.find((t) => t.isDefault)?.index ?? 0;
+
+/** Loads ffmpeg, mounts the file and reads the stream list. The caller must call `dispose`. */
+async function openProbe(file: File, onLoaded?: () => void) {
   const ffmpeg = new FFmpeg();
   let log = "";
   ffmpeg.on("log", ({ message }) => {
     if (log.length < 20000) log += message + "\n";
   });
-
   const dispose = () => {
     try {
       ffmpeg.terminate();
@@ -41,50 +89,97 @@ export async function openFfmpegSource(file: File, onLoaded?: () => void): Promi
       /* already gone */
     }
   };
-
   try {
     await ffmpeg.load({ coreURL, wasmURL });
     onLoaded?.();
     await ffmpeg.createDir("/in");
     await ffmpeg.mount("WORKERFS" as never, { blobs: [{ name: "input", data: file }] }, "/in");
-
-    // Probe: with no output file ffmpeg prints the stream info and exits with an error code.
     log = "";
+    // with no output file ffmpeg prints the stream info and exits with an error code
     await ffmpeg.exec(["-hide_banner", "-i", "/in/input"]);
-    if (!/Stream #\d+:\d+.*Audio:/.test(log)) throw new Error("no-audio");
-    const duration = parseDuration(log);
-
-    let n = 0;
-    return {
-      duration,
-      chunkLen: 300,
-      dispose,
-      async get(start: number, len: number) {
-        const out = `chunk${n++}.pcm`;
-        const code = await ffmpeg.exec([
-          "-ss", start.toFixed(2),
-          "-t", len.toFixed(2),
-          "-i", "/in/input",
-          "-vn", "-sn", "-dn",
-          "-map", "0:a:0",
-          "-ac", "1",
-          "-ar", String(SAMPLE_RATE),
-          "-f", "s16le",
-          "-y", out,
-        ]);
-        if (code !== 0) throw new Error("decode");
-        const raw = (await ffmpeg.readFile(out)) as Uint8Array;
-        await ffmpeg.deleteFile(out).catch(() => {});
-        const bytes = raw.byteLength - (raw.byteLength % 2);
-        const pcm = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + bytes));
-        const f32 = new Float32Array(pcm.length);
-        for (let i = 0; i < pcm.length; i++) f32[i] = pcm[i] / 32768;
-        return f32;
-      },
-    };
+    const tracks = parseAudioTracks(log);
+    if (tracks.length === 0) throw new Error("no-audio");
+    return { ffmpeg, tracks, duration: parseDuration(log), dispose };
   } catch (err) {
     dispose();
     if (err instanceof Error && err.message === "no-audio") throw err;
     throw new Error("decode");
   }
+}
+
+/** Just the list of audio tracks (cheap: only the file headers are read). */
+export async function probeAudioTracks(file: File): Promise<AudioTrackInfo[]> {
+  const p = await openProbe(file);
+  p.dispose();
+  return p.tracks;
+}
+
+/**
+ * Turns one audio track into a small MP3 so the browser can play it next to a video whose own
+ * default track is another language (browsers cannot switch tracks themselves). 64 kbps mono.
+ */
+export async function extractTrackToMp3(
+  file: File,
+  track: number,
+  onProgress: (ratio: number) => void,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const p = await openProbe(file);
+  const { ffmpeg } = p;
+  const onAbort = () => p.dispose();
+  signal?.addEventListener("abort", onAbort);
+  try {
+    if (signal?.aborted) throw new Error("aborted");
+    ffmpeg.on("progress", ({ time }) => {
+      if (p.duration && time > 0) onProgress(Math.min(0.99, time / 1e6 / p.duration));
+    });
+    const code = await ffmpeg.exec([
+      "-i", "/in/input", "-vn", "-sn", "-dn", "-map", `0:a:${track}`,
+      "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "64k", "-y", "out.mp3",
+    ]);
+    if (signal?.aborted) throw new Error("aborted");
+    if (code !== 0) throw new Error("decode");
+    const raw = (await ffmpeg.readFile("out.mp3")) as Uint8Array;
+    onProgress(1);
+    return new Blob([raw.slice().buffer], { type: "audio/mpeg" });
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    p.dispose();
+  }
+}
+
+/** `track`: a number, or "auto" = the English track if the file marks one, else the first. */
+export async function openFfmpegSource(file: File, onLoaded?: () => void, track: number | "auto" = "auto"): Promise<AudioSource> {
+  const { ffmpeg, tracks, duration, dispose } = await openProbe(file, onLoaded);
+  const use = track === "auto" ? findEnglishTrack(tracks) ?? 0 : Math.min(Math.max(0, track), tracks.length - 1);
+  let n = 0;
+  return {
+    tracks,
+    track: use,
+    duration,
+    chunkLen: 300,
+    dispose,
+    async get(start: number, len: number) {
+      const out = `chunk${n++}.pcm`;
+      const code = await ffmpeg.exec([
+        "-ss", start.toFixed(2),
+        "-t", len.toFixed(2),
+        "-i", "/in/input",
+        "-vn", "-sn", "-dn",
+        "-map", `0:a:${use}`,
+        "-ac", "1",
+        "-ar", String(SAMPLE_RATE),
+        "-f", "s16le",
+        "-y", out,
+      ]);
+      if (code !== 0) throw new Error("decode");
+      const raw = (await ffmpeg.readFile(out)) as Uint8Array;
+      await ffmpeg.deleteFile(out).catch(() => {});
+      const bytes = raw.byteLength - (raw.byteLength % 2);
+      const pcm = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + bytes));
+      const f32 = new Float32Array(pcm.length);
+      for (let i = 0; i < pcm.length; i++) f32[i] = pcm[i] / 32768;
+      return f32;
+    },
+  };
 }

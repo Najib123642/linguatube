@@ -56,6 +56,8 @@ export async function decodeAudio(file: File): Promise<Float32Array> {
 
 export function memorySource(audio: Float32Array): AudioSource {
   return {
+    tracks: [],
+    track: 0,
     duration: audio.length / SAMPLE_RATE,
     chunkLen: 120,
     dispose() {},

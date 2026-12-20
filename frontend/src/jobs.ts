@@ -10,7 +10,7 @@ import { useSyncExternalStore } from "react";
 import type { TranscriptItem } from "./types";
 import type { AudioSource } from "./audio/ffmpegExtract";
 import { IDLE_STATE, MODELS, SAMPLE_RATE, SMALL_BYTES, decodeAudio, defaultQuality, memorySource, type WhisperPhase, type WhisperQuality, type WhisperState } from "./whisper";
-import { clearPartial, loadPartial, savePartial } from "./storage";
+import { clearPartial, loadPartial, loadTrack, savePartial } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
 import { loadVideo, saveVideo } from "./videoStore";
 
@@ -20,6 +20,8 @@ export interface Job {
   id: string;
   title: string;
   quality: WhisperQuality;
+  /** Audio track to transcribe; undefined = the English one if the file marks it. */
+  track?: number;
   status: JobStatus;
   phase: WhisperPhase;
   progress: number;
@@ -41,7 +43,7 @@ const listeners = new Set<() => void>();
 
 function persist() {
   try {
-    const slim = jobs.map((j) => ({ id: j.id, title: j.title, quality: j.quality, status: j.status, error: j.error }));
+    const slim = jobs.map((j) => ({ id: j.id, title: j.title, quality: j.quality, track: j.track, status: j.status, error: j.error }));
     localStorage.setItem(KEY, JSON.stringify(slim));
   } catch {
     /* ignore */
@@ -259,19 +261,24 @@ async function runJob(id: string) {
     ensureWorker(MODELS[job.quality]);
     if (modelReady) patch(id, { phase: "decoding" });
 
-    if (file.size <= SMALL_BYTES) {
-      try {
-        source = memorySource(await decodeAudio(file));
-      } catch {
-        source = null; // e.g. mkv or AC3 audio: fall through to ffmpeg
+    // ffmpeg first: it sees every audio track (a dubbed movie has several). The browser's own
+    // decoder only knows the default track, so it is just a fallback for small files.
+    patch(id, { engine: true });
+    try {
+      const { openFfmpegSource, findEnglishTrack } = await import("./audio/ffmpegExtract");
+      source = await openFfmpegSource(file, () => alive() && patch(id, { engine: false }), job.track ?? "auto");
+      if (job.track === undefined && source.tracks.length > 1 && findEnglishTrack(source.tracks) === null) {
+        // several languages and none says "English": the speech model would produce nonsense
+        throw new Error("pick-track");
       }
+    } catch (e) {
+      source?.dispose();
+      source = null;
+      const m = e instanceof Error ? e.message : "";
+      if (m === "pick-track" || m === "no-audio" || file.size > SMALL_BYTES) throw e;
+      source = memorySource(await decodeAudio(file)); // small file, ffmpeg unavailable: browser decoder
     }
-    if (!alive()) return;
-    if (!source) {
-      patch(id, { engine: true });
-      const { openFfmpegSource } = await import("./audio/ffmpegExtract");
-      source = await openFfmpegSource(file, () => alive() && patch(id, { engine: false }));
-    }
+    patch(id, { engine: false });
     if (!alive()) {
       source.dispose();
       return;
@@ -332,7 +339,7 @@ async function runJob(id: string) {
   } catch (err) {
     if (!alive()) return;
     const m = err instanceof Error ? err.message : "";
-    const code = m === "decode" || m === "no-audio" || m === "storage" ? m : "model";
+    const code = m === "decode" || m === "no-audio" || m === "storage" || m === "pick-track" ? m : "model";
     patch(id, { status: "error", phase: "error", error: code, etaSeconds: null });
     if (code === "model") killWorker();
   } finally {
@@ -384,7 +391,7 @@ async function pump() {
 /* ── public actions ── */
 
 /** Add a video to the line (or resume it). Returns false if it already has finished subtitles. */
-export function enqueue(id: string, file: File, opts: { quality?: WhisperQuality; title?: string } = {}): boolean {
+export function enqueue(id: string, file: File, opts: { quality?: WhisperQuality; title?: string; track?: number } = {}): boolean {
   files.set(id, file);
   const existing = jobs.find((j) => j.id === id);
   if (existing && (existing.status === "running" || existing.status === "queued")) return true;
@@ -402,6 +409,7 @@ export function enqueue(id: string, file: File, opts: { quality?: WhisperQuality
     id,
     title: opts.title ?? existing?.title ?? loadLibrary().find((e) => e.id === id)?.title ?? localNameFromId(id),
     quality: opts.quality ?? existing?.quality ?? defaultQuality(),
+    track: opts.track ?? loadTrack(id) ?? undefined,
     status: "queued",
     phase: "idle",
     progress: part && part.total ? part.doneUntil / part.total : 0,
@@ -465,6 +473,7 @@ function restore() {
           id: s.id,
           title: s.title || localNameFromId(s.id),
           quality: s.quality === "fast" ? "fast" : "accurate",
+          track: typeof s.track === "number" ? s.track : undefined,
           status: unfinished ? "queued" : s.status,
           phase: "idle",
           progress: p && p.total ? p.doneUntil / p.total : 0,
