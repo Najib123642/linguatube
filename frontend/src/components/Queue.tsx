@@ -104,11 +104,11 @@ export default function Queue({ isOpen, onClose, onOpenVideo }: Props) {
         <div className="queue__intro">
           <p className="queue__hint">{t.queueHint}</p>
           <div className="queue__chips" role="radiogroup" aria-label={t.genQuality}>
-            {(["fast", "accurate"] as const).map((q) => (
+            {(["fast", "accurate", "best"] as const).map((q) => (
               <button key={q} role="radio" aria-checked={quality === q}
                 className={`transcript-helper__chip${quality === q ? " transcript-helper__chip--on" : ""}`}
                 onClick={() => setQuality(q)}>
-                {q === "fast" ? t.genFast : t.genAccurate}
+                {q === "fast" ? t.genFast : q === "best" ? t.genBest : t.genAccurate}
               </button>
             ))}
           </div>

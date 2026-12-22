@@ -21,16 +21,18 @@ export const SAMPLE_RATE = 16000;
 /** Smaller files are decoded by the browser itself (fast, no extra download). */
 export const SMALL_BYTES = 60 * 1024 * 1024;
 
-export type WhisperQuality = "fast" | "accurate";
+export type WhisperQuality = "fast" | "accurate" | "best";
 export const MODELS: Record<WhisperQuality, string> = {
   fast: "Xenova/whisper-tiny.en",
   accurate: "Xenova/whisper-base.en",
+  best: "Xenova/whisper-small.en",
 };
 
-/** Phones default to the small model; it is much faster on mobile CPUs. */
+/** The more accurate model, except on phones with little memory, where the small one is safer. */
 export function defaultQuality(): WhisperQuality {
   try {
-    return window.matchMedia("(pointer: coarse)").matches ? "fast" : "accurate";
+    const lowMemory = ((navigator as any).deviceMemory ?? 4) < 4;
+    return window.matchMedia("(pointer: coarse)").matches && lowMemory ? "fast" : "accurate";
   } catch {
     return "accurate";
   }

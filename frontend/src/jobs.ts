@@ -10,6 +10,7 @@ import { useSyncExternalStore } from "react";
 import type { TranscriptItem } from "./types";
 import type { AudioSource } from "./audio/ffmpegExtract";
 import { IDLE_STATE, MODELS, SAMPLE_RATE, SMALL_BYTES, decodeAudio, defaultQuality, memorySource, type WhisperPhase, type WhisperQuality, type WhisperState } from "./whisper";
+import { quietCut } from "./asrClean";
 import { clearPartial, loadPartial, loadTrack, savePartial } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
 import { loadVideo, saveVideo } from "./videoStore";
@@ -289,6 +290,7 @@ async function runJob(id: string) {
     let baseT = 0;
     let baseP = from;
     let first = true;
+    let carry = new Float32Array(0); // end of the previous slice, after its last pause
 
     let next: Promise<Float32Array> = source.get(from, sliceLen(from, max));
     for (;;) {
@@ -304,12 +306,23 @@ async function runJob(id: string) {
       next = more ? source.get(nextFrom, sliceLen(nextFrom, max)) : Promise.resolve(new Float32Array(0));
       next.catch(() => {});
 
-      const fresh = await transcribe(pcm, from);
+      // join what was held back last time, then stop at a pause so no word is cut in half
+      const audio = new Float32Array(carry.length + pcm.length);
+      audio.set(carry);
+      audio.set(pcm, carry.length);
+      const audioStart = from - carry.length / SAMPLE_RATE;
+      const cut = more ? quietCut(audio) : audio.length;
+      carry = audio.slice(cut);
+      const cutAt = audioStart + cut / SAMPLE_RATE;
+
+      const fresh = await transcribe(audio.slice(0, cut), audioStart);
       if (!alive()) return;
       if (!appendFresh(id, fresh)) throw new Error("storage");
 
       from = nextFrom;
-      const doneTo = total != null ? Math.min(from, total) : from;
+      // the held-back tail is not done yet: a resume has to start at the cut
+      const reached = more ? cutAt : from;
+      const doneTo = total != null ? Math.min(reached, total) : reached;
       if (first) {
         // speed is measured after the first slice, so the model download does not count
         first = false;

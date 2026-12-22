@@ -147,3 +147,10 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - Added: Home button + history/Back handling; offline dictionary + persistent word/sentence caches; plain-text/lyrics import with automatic timing, Retime, Set to now / Now + following; Full text modal with 3 layouts (copy/download); `PlayerHandle.duration`. i18n en/fa for all of it.
 - Merged `feat/audio-tracks` + this branch into `main` on the owner's explicit instruction ("مارج کن … تا در لینک اصلی بیاید").
 - Tested (Playwright, built app via stub server, desktop + Pixel 7, 35 checks): lyrics → timed lines, markers skipped, Retime, Now + following, Full text 3 tabs + download, dictionary cached by the service worker, offline word popup shows dictionary meaning with tag (incl. plural), Home button / browser Back / mobile Home tab leave the video; regressions 90 + 34 + 18 + 4 + 17 + offline reload all pass. NOT tested: real phone Back-gesture behaviour in an installed PWA, real Whisper, offline use on a real phone.
+
+### 2026-12-23 — Claude (Sonnet 5.6): redesign plan + phase 1 (branch `redesign/phase-1`, not merged)
+- **Why (owner feedback):** app rated 3/10: wrong speech recognition, cluttered/duplicate buttons, poor animations. Full plan in `REDESIGN_PLAN.md`; follow its phases.
+- Speech: `asrClean.ts` (cut slices at a pause and carry the tail to the next slice; drop lines over silence and loops; collapse repeated words), new "best" model `Xenova/whisper-small.en`, default is now "accurate" except low-memory phones.
+- UI bugs: English words were reversed in the Persian interface (transcript line now `dir="ltr"`), landscape phone hid the video, `100dvh`.
+- Tested: 198 Playwright checks + unit checks for `asrClean` pass. NOT tested: real model downloads/accuracy (Hugging Face unreachable from the build session), `whisper-small.en` memory on phones, real devices.
+

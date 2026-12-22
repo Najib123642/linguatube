@@ -98,7 +98,7 @@ export default function TranscriptHelper({
           ) : (
             <>
               <div className="transcript-helper__row" role="radiogroup" aria-label={t.genQuality}>
-                {(["fast", "accurate"] as const).map((q) => (
+                {(["fast", "accurate", "best"] as const).map((q) => (
                   <button
                     key={q}
                     role="radio"
@@ -106,7 +106,7 @@ export default function TranscriptHelper({
                     className={`transcript-helper__chip${quality === q ? " transcript-helper__chip--on" : ""}`}
                     onClick={() => setQuality(q)}
                   >
-                    {q === "fast" ? t.genFast : t.genAccurate}
+                    {q === "fast" ? t.genFast : q === "best" ? t.genBest : t.genAccurate}
                   </button>
                 ))}
               </div>

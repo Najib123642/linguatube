@@ -85,6 +85,7 @@ const en = {
   lineTranslation: "Translate lines",
   genQuality: "Quality",
   genFast: "Fast (small model, ~40 MB)",
+  genBest: "Best (~250 MB, slow, strong phone)",
   genAccurate: "Accurate (~80 MB, slower)",
   genKeepOpen: "It keeps working if you open other videos. Keep the app open until it finishes: subtitles appear and are saved as they are made. A full movie can take a long time.",
   pickVideoBig: "Pick a video from gallery",

@@ -281,7 +281,7 @@ export default function TranscriptPanel({
                 </span>
               ) : (
               <>
-              <span className="transcript-line__text">
+              <span className="transcript-line__text" dir="ltr">
                 {words.map((word, wi) => (
                   <TranscriptWord
                     key={wi}

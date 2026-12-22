@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { pipeline, env } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
+import { cleanItems } from "./asrClean";
 
 env.allowLocalModels = false;
 
@@ -68,7 +69,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
               : sliceEnd;
         items.push({ text, start, duration: Math.max(0.5, end - start) });
       });
-      self.postMessage({ type: "chunk-done", id: msg.id, items });
+      self.postMessage({ type: "chunk-done", id: msg.id, items: cleanItems(items, msg.audio, offset) });
     }
   } catch (err) {
     self.postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });
