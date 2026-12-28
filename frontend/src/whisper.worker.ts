@@ -1,12 +1,13 @@
 /// <reference lib="webworker" />
 import { pipeline, env } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
+import { cleanItems } from "./asrClean";
 
 env.allowLocalModels = false;
 
 type InMsg =
   | { type: "load"; model: string }
-  | { type: "chunk"; id: number; audio: Float32Array; offset: number };
+  | { type: "chunk"; id: number; audio: Float32Array; offset: number; language?: string };
 
 let asr: Promise<any> | null = null;
 let asrModel = "";
@@ -18,7 +19,8 @@ function getAsr(model: string): Promise<any> {
     dtype: "q8",
     device: "wasm",
     progress_callback: (p: any) => {
-      if (p?.status === "progress" && typeof p.progress === "number") {
+      // one number for all files together, so the bar does not jump back for every file
+      if (p?.status === "progress_total" && typeof p.progress === "number") {
         self.postMessage({ type: "download", progress: p.progress });
       }
     },
@@ -51,6 +53,8 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
         chunk_length_s: 30,
         stride_length_s: 5,
         return_timestamps: true,
+        // without this a multilingual model assumes English
+        ...(msg.language ? { language: msg.language, task: "transcribe" } : {}),
       });
 
       const items: TranscriptItem[] = [];
@@ -68,7 +72,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
               : sliceEnd;
         items.push({ text, start, duration: Math.max(0.5, end - start) });
       });
-      self.postMessage({ type: "chunk-done", id: msg.id, items });
+      self.postMessage({ type: "chunk-done", id: msg.id, items: cleanItems(items, msg.audio, offset) });
     }
   } catch (err) {
     self.postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });

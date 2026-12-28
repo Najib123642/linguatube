@@ -148,10 +148,24 @@ export async function extractTrackToMp3(
   }
 }
 
-/** `track`: a number, or "auto" = the English track if the file marks one, else the first. */
-export async function openFfmpegSource(file: File, onLoaded?: () => void, track: number | "auto" = "auto"): Promise<AudioSource> {
+/**
+ * `track`: a number, "auto" (the English track if the file marks one, else the first), or a function
+ * that chooses from the list (and may throw to say "ask the person").
+ */
+export async function openFfmpegSource(
+  file: File,
+  onLoaded?: () => void,
+  track: number | "auto" | ((tracks: AudioTrackInfo[]) => number) = "auto",
+): Promise<AudioSource> {
   const { ffmpeg, tracks, duration, dispose } = await openProbe(file, onLoaded);
-  const use = track === "auto" ? findEnglishTrack(tracks) ?? 0 : Math.min(Math.max(0, track), tracks.length - 1);
+  let use: number;
+  try {
+    const want = typeof track === "function" ? track(tracks) : track === "auto" ? findEnglishTrack(tracks) ?? 0 : track;
+    use = Math.min(Math.max(0, want), tracks.length - 1);
+  } catch (err) {
+    dispose();
+    throw err;
+  }
   let n = 0;
   return {
     tracks,

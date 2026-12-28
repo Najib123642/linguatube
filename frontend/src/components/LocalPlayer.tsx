@@ -12,11 +12,15 @@ interface Props {
   audioUrl?: string | null;
   /** For browsers that can switch the audio track themselves. */
   nativeTrack?: number | null;
+  /** A tap on the picture (there are no built-in controls). */
+  onTap?: () => void;
+  /** Width / height of the picture, once known. */
+  onRatio?: (ratio: number) => void;
   ref?: Ref<PlayerHandle>;
 }
 
 /** Plays a video/audio file picked from the device. Same contract as VideoPlayer. */
-export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate = 1, startAt = 0, audioUrl = null, nativeTrack = null, ref }: Props) {
+export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate = 1, startAt = 0, audioUrl = null, nativeTrack = null, onTap, onRatio, ref }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const rafRef = useRef<number | undefined>(undefined);
@@ -124,20 +128,19 @@ export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate =
   };
 
   return (
-    <div>
+    <div className="player">
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" />}
       <video
         ref={videoRef}
         src={src}
-        controls
-        controlsList="nofullscreen"
         disablePictureInPicture
         playsInline
         autoPlay
-        style={{ width: "100%", height: "100%", background: "#000" }}
+        onClick={onTap}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           v.playbackRate = playbackRate;
+          if (v.videoWidth && v.videoHeight) onRatio?.(v.videoWidth / v.videoHeight);
           if (startRef.current > 3 && startRef.current < (v.duration || Infinity) - 3) {
             v.currentTime = startRef.current;
           }

@@ -1,26 +1,33 @@
 /**
  * Background subtitle queue.
  *
- * Jobs live in this module, not in a React component, so switching video / screen / opening the
- * library never cancels them. One job runs at a time; the rest wait in line. Every finished slice is
- * written straight to localStorage, so the open video (or the library) can show it immediately, and a
- * reload or a crash only loses the slice that was being worked on.
+ * Jobs live in this module, not in a React component, so switching video / screen never cancels
+ * them. One job runs at a time; the rest wait in line. Every finished slice is written straight to
+ * localStorage, so the open video can show it immediately, and a reload or a crash only loses the
+ * slice that was being worked on. Queued video files are copied into the browser's storage as soon
+ * as they are added, so a whole night's queue survives the app being closed.
  */
 import { useSyncExternalStore } from "react";
 import type { TranscriptItem } from "./types";
-import type { AudioSource } from "./audio/ffmpegExtract";
-import { IDLE_STATE, MODELS, SAMPLE_RATE, SMALL_BYTES, decodeAudio, defaultQuality, memorySource, type WhisperPhase, type WhisperQuality, type WhisperState } from "./whisper";
-import { clearPartial, loadPartial, loadTrack, savePartial } from "./storage";
+import type { AudioSource, AudioTrackInfo } from "./audio/ffmpegExtract";
+import { SAMPLE_RATE, SMALL_BYTES, decodeAudio, memorySource, type WhisperPhase } from "./whisper";
+import { quietCut } from "./asrClean";
+import { isMultilingual, keepStorage, modelFor, type MultiQuality, type Quality } from "./models";
+import { trackForLang } from "./languages";
+import { clearPartial, loadPartial, loadSettings, loadSubLang, loadSubTrack, savePartial, storageEstimate } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
-import { loadVideo, saveVideo } from "./videoStore";
+import { deleteVideo, loadVideo, saveVideo } from "./videoStore";
 
 export type JobStatus = "queued" | "running" | "stopped" | "needs-file" | "done" | "error";
 
 export interface Job {
   id: string;
   title: string;
-  quality: WhisperQuality;
-  /** Audio track to transcribe; undefined = the English one if the file marks it. */
+  quality: Quality;
+  multi: MultiQuality;
+  /** Language spoken in the video. */
+  lang: string;
+  /** Audio track to transcribe; undefined = the one the file marks with `lang`. */
   track?: number;
   status: JobStatus;
   phase: WhisperPhase;
@@ -30,6 +37,10 @@ export interface Job {
   doneUntil: number;
   total: number;
   error: string | null;
+  /** The technical message behind `error`, shown small so it can be reported. */
+  detail: string | null;
+  /** Starts without any finished slice; stops a video that keeps killing the app. */
+  attempts: number;
 }
 
 const KEY = "linguatube_jobs";
@@ -43,7 +54,10 @@ const listeners = new Set<() => void>();
 
 function persist() {
   try {
-    const slim = jobs.map((j) => ({ id: j.id, title: j.title, quality: j.quality, track: j.track, status: j.status, error: j.error }));
+    const slim = jobs.map((j) => ({
+      id: j.id, title: j.title, quality: j.quality, multi: j.multi, lang: j.lang, track: j.track,
+      status: j.status, error: j.error, detail: j.detail, attempts: j.attempts,
+    }));
     localStorage.setItem(KEY, JSON.stringify(slim));
   } catch {
     /* ignore */
@@ -70,20 +84,6 @@ export function useJobs(): Job[] {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
 
-/** What the transcript area of one video should show. */
-export function stateForJob(job: Job | undefined, all: Job[]): WhisperState {
-  if (!job) return IDLE_STATE;
-  if (job.status === "queued") {
-    const ahead = all.filter((j) => j.status === "running" || j.status === "queued").findIndex((j) => j.id === job.id);
-    return { ...IDLE_STATE, phase: "decoding", queued: Math.max(1, ahead) };
-  }
-  if (job.status === "running") {
-    return { phase: job.phase === "idle" ? "decoding" : job.phase, progress: job.progress, error: null, etaSeconds: job.etaSeconds, engine: job.engine, queued: 0 };
-  }
-  if (job.status === "error") return { ...IDLE_STATE, phase: "error", error: job.error };
-  return IDLE_STATE;
-}
-
 /* ── keeping the phone / PC awake while work is running ── */
 
 let lock: { release: () => Promise<void> } | null = null;
@@ -105,7 +105,7 @@ function silentWavUrl(): string {
 async function acquireLock() {
   try {
     lock?.release().catch(() => {});
-    lock = (await (navigator as any).wakeLock?.request("screen")) ?? null;
+    lock = loadSettings().awake ? (await (navigator as any).wakeLock?.request("screen")) ?? null : null;
   } catch {
     lock = null;
   }
@@ -142,9 +142,18 @@ function stopKeepAlive() {
   }
 }
 
+/** Apply the "keep the screen on" switch while work is running. */
+export function refreshWakeLock() {
+  if (jobs.some((j) => j.status === "running")) void acquireLock();
+}
+
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && jobs.some((j) => j.status === "running")) void acquireLock();
+  });
+  // the model could not be downloaded without internet: try again by itself when it is back
+  window.addEventListener("online", () => {
+    for (const j of jobs.filter((x) => x.status === "error" && x.error === "net")) void retryJob(j.id);
   });
   window.addEventListener("beforeunload", (e) => {
     if (jobs.some((j) => j.status === "running")) {
@@ -160,13 +169,14 @@ let worker: Worker | null = null;
 let workerModel = "";
 let modelReady = false;
 let workerFailed = false;
+let workerError = "";
 let seq = 0;
 const waiters = new Map<number, { resolve: (v: TranscriptItem[]) => void; reject: (e: Error) => void }>();
 let currentId: string | null = null;
 let runToken = 0;
 
-function failAll() {
-  for (const w of waiters.values()) w.reject(new Error("model"));
+function failAll(message = "worker-stopped") {
+  for (const w of waiters.values()) w.reject(new Error(message));
   waiters.clear();
 }
 
@@ -198,12 +208,15 @@ function ensureWorker(model: string) {
       x?.resolve(msg.items as TranscriptItem[]);
     } else if (msg.type === "error") {
       workerFailed = true;
-      failAll();
+      workerError = String(msg.message || "model");
+      failAll(workerError);
     }
   };
-  w.onerror = () => {
+  w.onerror = (e) => {
+    // a worker that dies without a message has almost always run out of memory
     workerFailed = true;
-    failAll();
+    workerError = e.message || "worker-crash";
+    failAll(workerError);
   };
   w.postMessage({ type: "load", model });
 }
@@ -215,12 +228,12 @@ function patchRunning(id: string, f: (j: Job) => Partial<Job>) {
   if (Object.keys(p).length) patch(id, p);
 }
 
-function transcribe(audio: Float32Array, offset: number): Promise<TranscriptItem[]> {
+function transcribe(audio: Float32Array, offset: number, language?: string): Promise<TranscriptItem[]> {
   return new Promise((resolve, reject) => {
-    if (!worker || workerFailed) return reject(new Error("model"));
+    if (!worker || workerFailed) return reject(new Error(workerError || "model"));
     const id = ++seq;
     waiters.set(id, { resolve, reject });
-    worker.postMessage({ type: "chunk", id, audio, offset }, [audio.buffer]);
+    worker.postMessage({ type: "chunk", id, audio, offset, language }, [audio.buffer]);
   });
 }
 
@@ -241,6 +254,15 @@ function appendFresh(id: string, fresh: TranscriptItem[]): boolean {
   return saveCachedTranscript(id, cur);
 }
 
+/** Turns a raw error into something the person can act on. */
+function classify(message: string): string {
+  if (["decode", "no-audio", "storage", "pick-track"].includes(message)) return message;
+  if (!navigator.onLine || /failed to fetch|networkerror|network error|load failed|could not locate|err_/i.test(message)) return "net";
+  if (/memory|alloc|rangeerror|out of bounds|worker-crash|invalid array length/i.test(message)) return "memory";
+  if (/quota/i.test(message)) return "storage";
+  return "model";
+}
+
 async function runJob(id: string) {
   const file = files.get(id);
   const job = jobs.find((j) => j.id === id);
@@ -249,67 +271,113 @@ async function runJob(id: string) {
   currentId = id;
   const alive = () => runToken === token && currentId === id;
   startKeepAlive();
+  void keepStorage(); // the model downloaded now must still be there next week
 
   const part = loadPartial(id);
   const hasText = (loadCachedTranscript(id) ?? []).length > 0;
   let from = part && hasText ? part.doneUntil : 0;
   if (hasText && !part) saveCachedTranscript(id, []); // no progress marker: start clean
-  patch(id, { status: "running", phase: "decoding", progress: 0, etaSeconds: null, engine: false, error: null, doneUntil: from, total: part?.total ?? 0 });
+  patch(id, { status: "running", phase: "decoding", progress: 0, etaSeconds: null, engine: false, error: null, detail: null, attempts: job.attempts + 1, doneUntil: from, total: part?.total ?? 0 });
   let source: AudioSource | null = null;
 
   try {
-    ensureWorker(MODELS[job.quality]);
+    const model = modelFor(job.lang, job.quality, job.multi);
+    const language = isMultilingual(model) ? job.lang : undefined;
+    ensureWorker(model);
     if (modelReady) patch(id, { phase: "decoding" });
 
     // ffmpeg first: it sees every audio track (a dubbed movie has several). The browser's own
     // decoder only knows the default track, so it is just a fallback for small files.
     patch(id, { engine: true });
+    let reopen: (() => Promise<AudioSource>) | null = null;
     try {
       const { openFfmpegSource, findEnglishTrack } = await import("./audio/ffmpegExtract");
-      source = await openFfmpegSource(file, () => alive() && patch(id, { engine: false }), job.track ?? "auto");
-      if (job.track === undefined && source.tracks.length > 1 && findEnglishTrack(source.tracks) === null) {
-        // several languages and none says "English": the speech model would produce nonsense
-        throw new Error("pick-track");
-      }
+      // never the track that happens to be playing: someone may listen in Persian and want English
+      const choose = (tracks: AudioTrackInfo[]) => {
+        if (job.track !== undefined) return job.track;
+        if (tracks.length === 1) return 0;
+        const found = job.lang === "en" ? findEnglishTrack(tracks) : trackForLang(tracks, job.lang);
+        if (found === null) throw new Error("pick-track");
+        return found;
+      };
+      source = await openFfmpegSource(file, () => alive() && patch(id, { engine: false }), choose);
+      const used = source.track;
+      reopen = () => openFfmpegSource(file, undefined, used);
     } catch (e) {
-      source?.dispose();
       source = null;
       const m = e instanceof Error ? e.message : "";
       if (m === "pick-track" || m === "no-audio" || file.size > SMALL_BYTES) throw e;
       source = memorySource(await decodeAudio(file)); // small file, ffmpeg unavailable: browser decoder
     }
     patch(id, { engine: false });
-    if (!alive()) {
-      source.dispose();
-      return;
-    }
+    if (!alive()) return;
 
     const total = source.duration;
     const max = source.chunkLen;
+
+    /** One slice of audio. After many slices of a long film ffmpeg can fail: start it again once. */
+    const read = async (at: number, len: number): Promise<Float32Array> => {
+      try {
+        return await source!.get(at, len);
+      } catch (e) {
+        if (!reopen || !alive()) throw e;
+        source!.dispose();
+        source = await reopen();
+        if (!alive()) {
+          source.dispose();
+          throw e;
+        }
+        return source.get(at, len);
+      }
+    };
+    /** Speech to text for one piece, retried once with a fresh worker. */
+    const hear = async (audio: Float32Array, offset: number): Promise<TranscriptItem[]> => {
+      try {
+        return await transcribe(audio.slice(), offset, language);
+      } catch (e) {
+        if (!alive()) throw e;
+        killWorker();
+        ensureWorker(model);
+        return transcribe(audio.slice(), offset, language);
+      }
+    };
+
     let baseT = 0;
     let baseP = from;
     let first = true;
+    let carry = new Float32Array(0); // end of the previous slice, after its last pause
 
-    let next: Promise<Float32Array> = source.get(from, sliceLen(from, max));
+    let next: Promise<Float32Array> = read(from, sliceLen(from, max));
     for (;;) {
       const len = sliceLen(from, max);
       const pcm = await next;
       if (!alive()) return;
       const got = pcm.length / SAMPLE_RATE;
-      if (got < 0.5) break; // nothing left
+      if (got < 0.5 && carry.length === 0) break; // nothing left
 
       const nextFrom = from + len;
-      const more = total != null ? nextFrom < total - 0.5 : got >= len - 0.5;
-      // extract the next slice while this one is being transcribed
-      next = more ? source.get(nextFrom, sliceLen(nextFrom, max)) : Promise.resolve(new Float32Array(0));
-      next.catch(() => {});
+      const more = got >= 0.5 && (total != null ? nextFrom < total - 0.5 : got >= len - 0.5);
 
-      const fresh = await transcribe(pcm, from);
+      // join what was held back last time, then stop at a pause so no word is cut in half
+      const audio = new Float32Array(carry.length + pcm.length);
+      audio.set(carry);
+      audio.set(pcm, carry.length);
+      const audioStart = from - carry.length / SAMPLE_RATE;
+      const cut = more ? quietCut(audio) : audio.length;
+      carry = audio.slice(cut);
+      const cutAt = audioStart + cut / SAMPLE_RATE;
+
+      const fresh = await hear(audio.slice(0, cut), audioStart);
       if (!alive()) return;
       if (!appendFresh(id, fresh)) throw new Error("storage");
+      // extract the next slice after this one, so a failed extraction cannot go unnoticed
+      next = more ? read(nextFrom, sliceLen(nextFrom, max)) : Promise.resolve(new Float32Array(0));
+      next.catch(() => {});
 
       from = nextFrom;
-      const doneTo = total != null ? Math.min(from, total) : from;
+      // the held-back tail is not done yet: a resume has to start at the cut
+      const reached = more ? cutAt : from;
+      const doneTo = total != null ? Math.min(reached, total) : reached;
       if (first) {
         // speed is measured after the first slice, so the model download does not count
         first = false;
@@ -322,7 +390,7 @@ async function runJob(id: string) {
       const tot = total ?? doneTo;
       savePartial(id, { doneUntil: doneTo, total: tot });
       upsertEntry({ id, kind: "local", lines: (loadCachedTranscript(id) ?? []).length });
-      patch(id, { phase: "transcribing", progress: total ? Math.min(1, doneTo / total) : 0, etaSeconds: eta, engine: false, doneUntil: doneTo, total: tot });
+      patch(id, { phase: "transcribing", progress: total ? Math.min(1, doneTo / total) : 0, etaSeconds: eta, engine: false, attempts: 0, doneUntil: doneTo, total: tot });
       if (!more) break;
     }
 
@@ -334,34 +402,49 @@ async function runJob(id: string) {
       patch(id, { status: "error", phase: "error", error: "empty", etaSeconds: null });
     } else {
       patch(id, { status: "done", phase: "idle", progress: 1, etaSeconds: null, doneUntil: total ?? 0, total: total ?? 0 });
-      void keepFileForLater(id, file);
+      keepFileForLater(id, file);
     }
   } catch (err) {
     if (!alive()) return;
-    const m = err instanceof Error ? err.message : "";
-    const code = m === "decode" || m === "no-audio" || m === "storage" || m === "pick-track" ? m : "model";
-    patch(id, { status: "error", phase: "error", error: code, etaSeconds: null });
-    if (code === "model") killWorker();
+    const m = err instanceof Error ? err.message : String(err);
+    const code = classify(m);
+    patch(id, { status: "error", phase: "error", error: code, detail: code === m ? null : m.slice(0, 200), engine: false, etaSeconds: null });
+    if (code === "model" || code === "memory" || code === "net") killWorker();
   } finally {
     source?.dispose();
   }
 }
 
-/** After a job: remember the video on this device (so it opens from the library) and make a thumbnail. */
-async function keepFileForLater(id: string, file: File) {
-  try {
-    const entry = loadLibrary().find((e) => e.id === id);
-    if (entry && !entry.hasVideo) {
-      const ok = await saveVideo(id, file);
-      upsertEntry({ id, kind: "local", hasVideo: ok, sizeBytes: ok ? file.size : undefined });
+/* ── keeping the queued files on the device ── */
+
+let saving: Promise<void> = Promise.resolve();
+
+/**
+ * Remember the video on this device (so the queue and the library can open it after the app was
+ * closed) and make a thumbnail. One file at a time: several movies at once would choke a phone.
+ */
+export function keepFileForLater(id: string, file: File) {
+  saving = saving.then(async () => {
+    try {
+      const entry = loadLibrary().find((e) => e.id === id);
+      if (!entry) return;
+      if (!entry.hasVideo) {
+        const est = await storageEstimate();
+        if (!est || file.size < (est.quota - est.usage) * 0.9) {
+          const ok = await saveVideo(id, file);
+          if (!loadLibrary().some((e) => e.id === id)) await deleteVideo(id); // removed while copying
+          else upsertEntry({ id, kind: "local", hasVideo: ok, sizeBytes: file.size });
+        }
+      }
+      if (!entry.thumb) {
+        const thumb = await makeThumbnail(file);
+        if (thumb && loadLibrary().some((e) => e.id === id)) upsertEntry({ id, kind: "local", thumb });
+      }
+      emit(); // screens re-read the library
+    } catch {
+      /* best effort */
     }
-    if (!entry?.thumb) {
-      const thumb = await makeThumbnail(file);
-      if (thumb) upsertEntry({ id, kind: "local", thumb });
-    }
-  } catch {
-    /* best effort */
-  }
+  });
 }
 
 let pumping = false;
@@ -391,7 +474,7 @@ async function pump() {
 /* ── public actions ── */
 
 /** Add a video to the line (or resume it). Returns false if it already has finished subtitles. */
-export function enqueue(id: string, file: File, opts: { quality?: WhisperQuality; title?: string; track?: number } = {}): boolean {
+export function enqueue(id: string, file: File, opts: { title?: string } = {}): boolean {
   files.set(id, file);
   const existing = jobs.find((j) => j.id === id);
   if (existing && (existing.status === "running" || existing.status === "queued")) return true;
@@ -405,11 +488,14 @@ export function enqueue(id: string, file: File, opts: { quality?: WhisperQuality
   }
   if (!loadLibrary().some((e) => e.id === id)) upsertEntry({ id, kind: "local", sizeBytes: file.size, title: opts.title });
   const part = loadPartial(id);
+  const settings = loadSettings();
   const job: Job = {
     id,
-    title: opts.title ?? existing?.title ?? loadLibrary().find((e) => e.id === id)?.title ?? localNameFromId(id),
-    quality: opts.quality ?? existing?.quality ?? defaultQuality(),
-    track: opts.track ?? loadTrack(id) ?? undefined,
+    title: loadLibrary().find((e) => e.id === id)?.title ?? opts.title ?? localNameFromId(id),
+    quality: settings.quality,
+    multi: settings.multi,
+    lang: loadSubLang(id),
+    track: loadSubTrack(id) ?? undefined,
     status: "queued",
     phase: "idle",
     progress: part && part.total ? part.doneUntil / part.total : 0,
@@ -418,11 +504,33 @@ export function enqueue(id: string, file: File, opts: { quality?: WhisperQuality
     doneUntil: part?.doneUntil ?? 0,
     total: part?.total ?? 0,
     error: null,
+    detail: null,
+    attempts: 0,
   };
   jobs = existing ? jobs.map((j) => (j.id === id ? job : j)) : [...jobs, job];
   emit();
+  keepFileForLater(id, file);
   void pump();
   return true;
+}
+
+/** Try a stopped or failed job again, fetching the file from this device if needed. */
+export async function retryJob(id: string) {
+  const file = files.get(id) ?? (await loadVideo(id));
+  if (file) enqueue(id, file);
+  else patch(id, { status: "needs-file", error: null, detail: null });
+}
+
+/** Move a waiting video one place forward. */
+export function moveUp(id: string) {
+  const i = jobs.findIndex((j) => j.id === id);
+  let p = i - 1;
+  while (p >= 0 && jobs[p].status !== "queued") p--;
+  if (i < 0 || p < 0) return;
+  const next = jobs.slice();
+  [next[p], next[i]] = [next[i], next[p]];
+  jobs = next;
+  emit();
 }
 
 /** Stop a running or waiting job. What is already made stays saved. */
@@ -454,8 +562,8 @@ export const getFile = (id: string) => files.get(id);
 /** Hand over a picked file: a job that lost its file after a reload carries on by itself. */
 export function attachFile(id: string, file: File) {
   const j = jobs.find((x) => x.id === id);
-  if (j && j.status === "needs-file") enqueue(id, file, { quality: j.quality, title: j.title });
-  else files.set(id, file);
+  files.set(id, file);
+  if (j && j.status === "needs-file") enqueue(id, file, { title: j.title });
 }
 
 /* ── after a reload: pick the unfinished work up again where files were kept on the device ── */
@@ -468,20 +576,26 @@ function restore() {
       .filter((s) => s && typeof s.id === "string")
       .map((s): Job => {
         const p = loadPartial(s.id);
-        const unfinished = s.status === "queued" || s.status === "running";
+        const attempts = Number(s.attempts) || 0;
+        const crashed = s.status === "running" && attempts >= 3; // it took the app down three times
+        const unfinished = !crashed && (s.status === "queued" || s.status === "running");
         return {
           id: s.id,
           title: s.title || localNameFromId(s.id),
-          quality: s.quality === "fast" ? "fast" : "accurate",
+          quality: ["fast", "accurate", "best"].includes(s.quality) ? s.quality : "accurate",
+          multi: s.multi === "strong" ? "strong" : "light",
+          lang: typeof s.lang === "string" ? s.lang : "en",
           track: typeof s.track === "number" ? s.track : undefined,
-          status: unfinished ? "queued" : s.status,
+          status: crashed ? "error" : unfinished ? "queued" : s.status,
           phase: "idle",
           progress: p && p.total ? p.doneUntil / p.total : 0,
           etaSeconds: null,
           engine: false,
           doneUntil: p?.doneUntil ?? 0,
           total: p?.total ?? 0,
-          error: s.error ?? null,
+          error: crashed ? "crash" : s.error ?? null,
+          detail: s.detail ?? null,
+          attempts,
         };
       });
     snapshot = jobs.slice();

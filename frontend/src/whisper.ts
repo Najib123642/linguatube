@@ -6,7 +6,7 @@ export type WhisperPhase = "idle" | "decoding" | "downloading" | "transcribing" 
 export interface WhisperState {
   phase: WhisperPhase;
   progress: number; // 0..1 for the current phase
-  error: string | null; // "decode" | "no-audio" | "model" | "storage" | "empty"
+  error: string | null; // "decode" | "no-audio" | "model" | "net" | "memory" | "storage" | "pick-track" | "empty" | "crash"
   /** Seconds left, once enough audio has been processed to estimate it. */
   etaSeconds: number | null;
   /** True while the audio engine (ffmpeg) is loading. */
@@ -21,20 +21,7 @@ export const SAMPLE_RATE = 16000;
 /** Smaller files are decoded by the browser itself (fast, no extra download). */
 export const SMALL_BYTES = 60 * 1024 * 1024;
 
-export type WhisperQuality = "fast" | "accurate";
-export const MODELS: Record<WhisperQuality, string> = {
-  fast: "Xenova/whisper-tiny.en",
-  accurate: "Xenova/whisper-base.en",
-};
-
-/** Phones default to the small model; it is much faster on mobile CPUs. */
-export function defaultQuality(): WhisperQuality {
-  try {
-    return window.matchMedia("(pointer: coarse)").matches ? "fast" : "accurate";
-  } catch {
-    return "accurate";
-  }
-}
+export type { Quality as WhisperQuality } from "./models";
 
 /** Decode the audio track of a small file to 16 kHz mono Float32 with the browser's own decoder. */
 export async function decodeAudio(file: File): Promise<Float32Array> {
