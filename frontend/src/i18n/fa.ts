@@ -25,6 +25,8 @@ const fa = {
   dirToNative: "انگلیسی ← ترجمه",
   dismiss: "بستن",
   download: "دانلود",
+  resume: "ادامه دانلود",
+  partSaved: "{n}٪ ذخیره شده",
   downloadFailed: "نشد، دوباره بزنید",
   downloadSrt: "دانلود SRT",
   downloadSrtTr: "SRT با ترجمه",

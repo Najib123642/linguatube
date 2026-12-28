@@ -51,13 +51,15 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
   const pack = (model: string, name: string) => {
     const busy = downloads.busy[model];
     const have = downloads.done.has(model);
+    const saved = have ? undefined : downloads.partial[model];
     return (
       <div className="row pack" key={model}>
         <span className="nm">
           <b>{name}</b>
           <small>
             <bdi>{num(MODEL_MB[model])} MB</bdi>
-            {downloads.failed[model] && <span className="bad"> · {t.downloadFailed}</span>}
+            {busy === undefined && saved !== undefined && <span> · {fill(t.partSaved, { n: num(saved) })}</span>}
+            {busy === undefined && downloads.failed[model] && <span className="bad"> · {t.downloadFailed}</span>}
           </small>
           {busy !== undefined && <i className="bar2"><u style={{ width: `${busy}%` }} /></i>}
         </span>
@@ -69,7 +71,10 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
             <button type="button" className="ib" onClick={() => setRemove(model)} aria-label={`${t.delete}: ${name}`}><Icon name="trash-2" size={17} /></button>
           </>
         ) : (
-          <button type="button" className="black" onClick={() => void startDownload(model)}>{t.download}</button>
+          <>
+            <button type="button" className="black" onClick={() => void startDownload(model)}>{saved === undefined ? t.download : t.resume}</button>
+            {saved !== undefined && <button type="button" className="ib" onClick={() => setRemove(model)} aria-label={`${t.delete}: ${name}`}><Icon name="trash-2" size={17} /></button>}
+          </>
         )}
       </div>
     );

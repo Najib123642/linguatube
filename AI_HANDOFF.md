@@ -84,7 +84,7 @@ Problem the owner hit: a movie with Persian (default) + English audio. Browsers 
 
 Goal: full-length movies (hours, GBs) on a phone or PC, free, offline-capable, no upload.
 
-- **Whisper** runs on-device: `@huggingface/transformers` in a Web Worker, q8, wasm. English videos use `whisper-tiny.en / base.en / small.en` (~40/80/250 MB); every other language uses multilingual `whisper-base / small` (~80/250 MB) with `language` set. Models can be downloaded and deleted in Settings; they stay in Cache Storage `transformers-cache` and the app asks for persistent storage. Recognition quality for Persian and especially Pashto is weak with these small models.
+- **Whisper** runs on-device: `@huggingface/transformers` in a Web Worker, q8, wasm. English videos use `whisper-tiny.en / base.en / small.en` (~40/80/250 MB); every other language uses multilingual `whisper-base / small` (~80/250 MB) with `language` set. Models can be downloaded and deleted in Settings; they stay in Cache Storage `transformers-cache` and the app asks for persistent storage. The library keeps a file only when it arrived whole, so `env.fetch` in the worker is `resumableFetch` (`models.ts`): `.onnx` files are saved in 1 MB pieces in Cache Storage `linguatube-parts-v1`, resumed with `Range`, retried after drops/stalls, and the pieces are deleted once the whole file is stored. The runtime `.wasm` from jsdelivr is only retried, not resumed. Recognition quality for Persian and especially Pashto is weak with these small models.
 - **Clean-up** (`asrClean.ts`): slices are cut at a pause so words are not split; silent-segment and looping text is dropped.
 - **Audio extraction** uses **ffmpeg.wasm** (`@ffmpeg/ffmpeg 0.12.15`, core `0.12.10`, *single-thread* core so no SharedArrayBuffer / COOP-COEP headers are required). The user's `File` is mounted with **WORKERFS** (lazy reads, the file is never copied into RAM) and decoded in **300-second slices** to 16 kHz mono PCM. That is why an 8 GB file works with ~60 MB of JS heap. Containers/codecs like mkv + AC3/DTS decode fine.
 - Files ≤ 60 MB first try the browser's own `decodeAudioData` (120 s slices) and fall back to ffmpeg on failure; larger files go straight to ffmpeg.
@@ -155,3 +155,9 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - **Recognition/queue:** pause-aware slicing, repeat/silence clean-up, one retry per slice, clear error reasons, queued files kept on the device. 17 spoken languages with multilingual models; audio language choice stays separate from the subtitle track.
 - **Tested** (throw-away Playwright, fake ASR, stub API): Pixel 7, 360x700 and desktop flows (22 checks each), queue/edit/quiz/English UI/YouTube fallback (16), full screen upright and sideways (10). NOT tested: real model download/recognition, the owner's failing film (cause not reproduced), overnight queue on a real phone, iOS, real YouTube playback.
 - Not built: automatic lyrics search shown in the sample; folder picker (multi-select instead).
+
+### 2026-12-28 (second change) — Claude (Sonnet 5.6): model downloads resume
+- **Why (owner):** a model download that stopped half way started again from zero.
+- See the Whisper bullet above. Settings shows the saved percent and a resume button (and delete), holds a screen wake lock while downloading, and restarts a failed download when internet returns.
+- Tested with a fake local model server (copy of the app with `env.remoteHost` pointed at it): connection cut three times, app reloaded half way then resumed, server away for 6 s; files byte-exact, pieces cleaned (8 checks). NOT tested: the real huggingface.co CDN, a real phone, low storage.
+- On branch `fix/resume-model-download`.

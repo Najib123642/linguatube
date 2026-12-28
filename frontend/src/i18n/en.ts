@@ -25,6 +25,8 @@ const en = {
   dirToNative: "English → Translation",
   dismiss: "Dismiss",
   download: "Download",
+  resume: "Resume",
+  partSaved: "{n}% saved",
   downloadFailed: "Failed, try again",
   downloadSrt: "Download SRT",
   downloadSrtTr: "SRT + translation",
