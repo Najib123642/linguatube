@@ -4,12 +4,12 @@ import { extractVideoId, findActiveWord, formatTime } from "./utils";
 import { fetchTranscript, translateWord, TranscriptError } from "./api";
 import { parseTranscriptText, spreadLines } from "./subtitles";
 import { toSrt, safeFileName } from "./srt";
-import { useJobs, enqueue, stopJob, removeJob, retryJob, attachFile, getFile, refreshWakeLock } from "./jobs";
+import { useJobs, enqueue, stopJob, removeJob, retryJob, attachFile, getFile, refreshWakeLock, keepFileForLater } from "./jobs";
 import { useLineTranslations } from "./useLineTranslations";
 import type { TranscriptItem } from "./types";
 import { useBookmarks } from "./contexts/BookmarkContext";
 import { useI18n } from "./contexts/I18nContext";
-import { saveVideo, loadVideo } from "./videoStore";
+import { canPickHandles, loadVideo, openStored, pickWithHandles, saveHandle, type Picked } from "./videoStore";
 import {
   loadPartial, loadPosition, savePosition, loadSync, saveSync, loadSettings, saveSettings, SUB_SCALE,
   loadTargetLang, saveTargetLang, loadSubLang, loadSubTrack, saveSubChoice, downloadText, type Settings, type Partial as PartialRun,
@@ -17,7 +17,7 @@ import {
 import type { PlayerHandle } from "./player";
 import {
   type LibraryEntry, recoverEntries, loadLibrary, upsertEntry, deleteEverywhere, deleteSubtitles, removeLineTranslations, renameEntry, isLocalId,
-  isDefaultTitle, localNameFromId, sortedLibrary, youtubeThumb, fetchYouTubeTitle, makeThumbnail, loadCachedTranscript, saveCachedTranscript,
+  isDefaultTitle, localNameFromId, sortedLibrary, youtubeThumb, fetchYouTubeTitle, loadCachedTranscript, saveCachedTranscript,
 } from "./library";
 import { useAudioTrack } from "./useAudioTrack";
 import { findEnglishTrack } from "./audio/ffmpegExtract";
@@ -135,7 +135,6 @@ function App() {
   const apPrevRef = useRef(0);
   const segmentRef = useRef<{ start: number; end: number; armed: boolean } | null>(null);
   const resumeRef = useRef(false);
-  const savingRef = useRef(new Set<string>());
 
   useEffect(() => { prefetchDictionary(); void refreshDownloads(); }, []);
   useEffect(() => {
@@ -292,28 +291,6 @@ function App() {
     setLoading(false);
   }, [releaseLocal, resetPlayback]);
 
-  /* the file dialogs must open inside the tap itself: no await before them */
-  const pickOne = useCallback((attach: { id: string; open: boolean } | null = null) => {
-    attachRef.current = attach;
-    setSheet(null);
-    setDrawer(false);
-    fileRef.current?.click();
-  }, []);
-  const pickMany = useCallback(() => {
-    setSheet(null);
-    manyRef.current?.click();
-  }, []);
-
-  const onPicked = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    const attach = attachRef.current;
-    attachRef.current = null;
-    if (!file) return;
-    if (attach && !attach.open) return attachFile(attach.id, file);
-    startLocal(file, attach?.id ?? localId(file));
-  }, [startLocal]);
-
   const tooBig = useCallback((file: File) => file.size > (isPhone() ? MAX_PHONE_BYTES : MAX_LOCAL_BYTES), []);
 
   const addMany = useCallback((files: File[], lang?: string) => {
@@ -334,13 +311,65 @@ function App() {
     say([added && `${t.queueAdded}: ${num(added)}`, had && `${t.queueHad}: ${num(had)}`, big && `${t.queueTooBig}: ${num(big)}`].filter(Boolean).join(" · "));
   }, [tooBig, say, t, num]);
 
+  /* Where the phone allows it, the picker also gives a pointer to the file, so it can be opened again later. */
+  const link = useCallback(async (id: string, handle: unknown) => {
+    if (await saveHandle(id, handle)) setLibrary(upsertEntry({ id, kind: "local", linked: true }));
+  }, []);
+
+  const gotOne = useCallback(async (file: File, handle?: unknown) => {
+    const attach = attachRef.current;
+    attachRef.current = null;
+    const id = attach?.id ?? localId(file);
+    if (handle) await link(id, handle); // before anything decides whether to copy the file
+    if (attach && !attach.open) return attachFile(attach.id, file);
+    startLocal(file, id);
+  }, [link, startLocal]);
+
+  const gotMany = useCallback(async (picked: Picked[] | File[]) => {
+    const files: File[] = [];
+    for (const p of picked) {
+      if (p instanceof File) files.push(p);
+      else {
+        files.push(p.file);
+        if (!tooBig(p.file)) await link(localId(p.file), p.handle);
+      }
+    }
+    if (settingsRef.current.heard.length > 1) setSheet({ type: "bulk", files });
+    else addMany(files);
+  }, [link, tooBig, addMany]);
+
+  /* the file dialogs must open inside the tap itself: no await before them */
+  const pickOne = useCallback((attach: { id: string; open: boolean } | null = null) => {
+    attachRef.current = attach;
+    setSheet(null);
+    setDrawer(false);
+    if (!canPickHandles()) return void fileRef.current?.click();
+    void pickWithHandles(false).then((got) => {
+      if (got === null) fileRef.current?.click();
+      else if (got[0]) void gotOne(got[0].file, got[0].handle);
+    });
+  }, [gotOne]);
+  const pickMany = useCallback(() => {
+    setSheet(null);
+    if (!canPickHandles()) return void manyRef.current?.click();
+    void pickWithHandles(true).then((got) => {
+      if (got === null) manyRef.current?.click();
+      else if (got.length) void gotMany(got);
+    });
+  }, [gotMany]);
+
+  const onPicked = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) void gotOne(file);
+    else attachRef.current = null;
+  }, [gotOne]);
+
   const onPickedMany = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = [...(e.target.files ?? [])];
     e.target.value = "";
-    if (!files.length) return;
-    if (settingsRef.current.heard.length > 1) setSheet({ type: "bulk", files });
-    else addMany(files);
-  }, [addMany]);
+    if (files.length) void gotMany(files);
+  }, [gotMany]);
 
   const openEntry = useCallback(async (entry: LibraryEntry) => {
     setDrawer(false);
@@ -348,12 +377,13 @@ function App() {
     if (entry.kind === "youtube") return void openYouTube(entry.id);
     const kept = getFile(entry.id);
     if (kept) return startLocal(kept, entry.id);
-    if (!entry.hasVideo) return pickOne({ id: entry.id, open: true });
-    const file = await loadVideo(entry.id);
-    if (file) return startLocal(file, entry.id);
-    setLibrary(upsertEntry({ id: entry.id, kind: "local", hasVideo: false }));
+    if (!entry.hasVideo && !entry.linked) return pickOne({ id: entry.id, open: true });
+    const got = await openStored(entry.id, true);
+    if (got.file) return startLocal(got.file, entry.id);
+    if (got.why === "denied") return say(t.libAllow);
+    setLibrary(upsertEntry({ id: entry.id, kind: "local", hasVideo: false, linked: false }));
     say(t.libFileMissing);
-  }, [openYouTube, startLocal, pickOne, say, t.libFileMissing]);
+  }, [openYouTube, startLocal, pickOne, say, t.libFileMissing, t.libAllow]);
 
   const openById = useCallback((id: string) => {
     const entry = loadLibrary().find((e) => e.id === id);
@@ -381,13 +411,13 @@ function App() {
   }, [audio.tracks, startMaking]);
 
   const chooseFor = useCallback(async (id: string) => {
-    const file = getFile(id) ?? (await loadVideo(id));
+    const file = getFile(id) ?? (await loadVideo(id, true));
     if (file) setSheet({ type: "make", id, file });
     else pickOne({ id, open: false });
   }, [pickOne]);
 
   const makeEntry = useCallback(async (entry: LibraryEntry) => {
-    const file = getFile(entry.id) ?? (entry.hasVideo ? await loadVideo(entry.id) : null);
+    const file = getFile(entry.id) ?? (entry.hasVideo || entry.linked ? await loadVideo(entry.id, true) : null);
     if (file) askMake(entry.id, file);
     else pickOne({ id: entry.id, open: true });
   }, [askMake, pickOne]);
@@ -502,19 +532,7 @@ function App() {
     if (!local && !existing?.thumb) patch.thumb = youtubeThumb(videoId);
     setLibrary(upsertEntry(patch));
 
-    if (local && localFile) {
-      if (!existing?.hasVideo && !savingRef.current.has(videoId)) {
-        savingRef.current.add(videoId);
-        saveVideo(videoId, localFile)
-          .then((ok) => setLibrary(upsertEntry({ id: videoId, kind: "local", hasVideo: ok, sizeBytes: ok ? localFile.size : undefined })))
-          .finally(() => savingRef.current.delete(videoId));
-      }
-      if (!existing?.thumb) {
-        void makeThumbnail(localFile).then((thumb) => {
-          if (thumb) setLibrary(upsertEntry({ id: videoId, kind: "local", thumb }));
-        });
-      }
-    }
+    if (local && localFile) void keepFileForLater(videoId, localFile).then(() => setLibrary(loadLibrary()));
     if (!local && (!existing || isDefaultTitle(existing))) {
       void fetchYouTubeTitle(videoId).then((title) => {
         if (title) setLibrary(upsertEntry({ id: videoId, kind: "youtube", title }));
@@ -1096,7 +1114,13 @@ function App() {
               onAdd={pickMany}
               onOpen={openById}
               onChoose={(id) => void chooseFor(id)}
-              onPickFile={(id) => pickOne({ id, open: false })}
+              onPickFile={(id) =>
+                void (async () => {
+                  const file = await loadVideo(id, true);
+                  if (file) attachFile(id, file);
+                  else pickOne({ id, open: false });
+                })()
+              }
             />
         )}
         {screenName === "prac" && (
@@ -1198,7 +1222,19 @@ function App() {
       {sheet?.type === "sync" && <SyncSheet transcript={transcript} offset={syncOffset} onOffset={changeSync} onRetime={retime} onClose={closeSheet} />}
       {sheet?.type === "import" && <ImportSheet onText={importText} onFile={importFile} onClose={closeSheet} />}
       {sheet?.type === "text" && (
-        <TextSheet transcript={transcript} translations={lineTranslations} targetLang={targetLang} sourceLang={subLang} fileBase={title} onClose={closeSheet} />
+        <TextSheet
+          transcript={transcript}
+          translations={lineTranslations}
+          targetLang={targetLang}
+          sourceLang={subLang}
+          fileBase={title}
+          current={current}
+          playing={isPlaying}
+          onToggle={playPause}
+          onSkip={(by) => seek(Math.max(0, curTimeRef.current + by))}
+          onLine={goToLine}
+          onClose={closeSheet}
+        />
       )}
       {!full && wordProps && <WordSheet {...wordProps} variant="sheet" />}
 

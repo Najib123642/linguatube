@@ -11,6 +11,7 @@ export interface LibraryEntry {
   openedAt: number;
   lines: number;
   hasVideo: boolean; // file stored on this device
+  linked?: boolean; // not copied, or also: a pointer to the original file is kept
   sizeBytes?: number;
 }
 

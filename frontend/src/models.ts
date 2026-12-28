@@ -34,8 +34,16 @@ const PARTS = ["encoder_model_quantized.onnx", "decoder_model_merged_quantized.o
 
 export async function downloadedModels(): Promise<Set<string>> {
   try {
-    if (!(await caches.has(CACHE))) return new Set();
     const urls = (await (await caches.open(CACHE)).keys()).map((r) => r.url);
+    // weights that are complete in their pieces count too (that is where they are kept now)
+    const pieces = new Map<string, { size: number; total: number }>();
+    for (const key of await (await caches.open(PART_STORE)).keys()) {
+      const p = readPart(key);
+      const sum = pieces.get(p.url) ?? { size: 0, total: p.total };
+      sum.size += p.size;
+      pieces.set(p.url, sum);
+    }
+    for (const [url, p] of pieces) if (p.total > 0 && p.size >= p.total) urls.push(url);
     return new Set(
       Object.keys(MODEL_MB).filter((m) => PARTS.every((f) => urls.some((u) => u.includes(`/${m}/`) && u.endsWith(f)))),
     );
@@ -257,16 +265,41 @@ export async function resumableFetch(input: string | URL, init?: RequestInit): P
   return new Response(body, { status: 200, headers });
 }
 
-/** Pieces of a file the library has now stored whole are not needed any more. */
-export async function dropFinishedParts(): Promise<void> {
-  try {
-    const parts = await caches.open(PART_STORE);
-    const done = await caches.open(CACHE);
-    for (const key of await parts.keys()) if (await done.match(readPart(key).url)) await parts.delete(key);
-  } catch {
-    /* nothing stored */
-  }
+async function wholeParts(cache: Cache, url: string): Promise<Part[] | null> {
+  const parts = await savedParts(cache, url);
+  const size = parts.reduce((n, p) => n + p.size, 0);
+  return parts.length && parts[0].total > 0 && size === parts[0].total ? parts : null;
 }
+
+/**
+ * Where the speech library keeps its files. Model weights stay in the small pieces they arrived in: they are
+ * written once, instead of a second time as one huge file that a phone may refuse to store.
+ */
+export const modelStore = {
+  async match(key: string): Promise<Response | undefined> {
+    const hit = await (await caches.open(CACHE)).match(key);
+    if (hit) return hit;
+    if (!BIG.test(key)) return undefined;
+    const cache = await caches.open(PART_STORE);
+    const parts = await wholeParts(cache, key);
+    if (!parts) return undefined;
+    const rest = parts.slice();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(out) {
+        const part = rest.shift();
+        if (!part) return out.close();
+        const piece = await cache.match(part.key);
+        if (!piece) throw new TypeError("network error");
+        out.enqueue(new Uint8Array(await piece.arrayBuffer()));
+      },
+    });
+    return new Response(body, { headers: { "content-type": "application/octet-stream", "content-length": String(parts[0].total) } });
+  },
+  async put(key: string, response: Response): Promise<void> {
+    if (BIG.test(key) && (await wholeParts(await caches.open(PART_STORE), key))) return; // already kept
+    await (await caches.open(CACHE)).put(key, response);
+  },
+};
 
 /** Models whose download stopped part-way: roughly how much is already on the device. */
 export async function partialModels(): Promise<Record<string, number>> {
@@ -286,5 +319,6 @@ export async function partialModels(): Promise<Record<string, number>> {
   } catch {
     return {};
   }
+  for (const m of await downloadedModels()) delete bytes[m];
   return Object.fromEntries(Object.entries(bytes).map(([m, n]) => [m, Math.min(99, Math.max(1, Math.round((n / (MODEL_MB[m] * 1048576)) * 100)))]));
 }

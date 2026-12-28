@@ -53,7 +53,7 @@ export default function LibraryScreen(p: Props) {
     const resume = loadPosition(e.id);
     const meta = [
       e.kind === "youtube" ? t.libYouTube : t.libGallery,
-      e.kind === "local" && !e.hasVideo ? t.libNeedsFile : formatBytes(e.sizeBytes),
+      e.kind === "local" && !e.hasVideo && !e.linked ? t.libNeedsFile : formatBytes(e.sizeBytes),
       resume > 3 ? `${t.libResume} ${num(formatTime(resume))}` : "",
     ].filter(Boolean);
     return (
@@ -134,7 +134,7 @@ export default function LibraryScreen(p: Props) {
       </Page>
 
       <Sheet open={!!menu && !confirm && rename === null} title={<bdi>{menu?.title}</bdi>} onClose={close}>
-        <Item icon="play" label={menu?.kind === "local" && !menu.hasVideo ? t.libAttach : t.libOpen} onClick={() => { if (menu) p.onOpen(menu); close(); }} />
+        <Item icon="play" label={menu?.kind === "local" && !menu.hasVideo && !menu.linked ? t.libAttach : t.libOpen} onClick={() => { if (menu) p.onOpen(menu); close(); }} />
         <Item icon="pencil" label={t.libRename} onClick={() => setRename(menu?.title ?? "")} />
         {!!menu?.lines && <Item icon="captions-off" label={t.deleteSubs} onClick={() => { if (menu) p.onDeleteSubs(menu.id); close(); }} />}
         <Item icon="trash-2" danger label={t.libDelete} onClick={() => setConfirm("one")} />

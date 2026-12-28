@@ -2,11 +2,13 @@
 import { pipeline, env } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
 import { cleanItems } from "./asrClean";
-import { dropFinishedParts, resumableFetch } from "./models";
+import { downloadedModels, modelStore, resumableFetch } from "./models";
 
 env.allowLocalModels = false;
 // a download cut off half way carries on instead of starting from zero
 env.fetch = resumableFetch;
+env.useCustomCache = true;
+env.customCache = modelStore;
 
 type InMsg =
   | { type: "load"; model: string }
@@ -42,12 +44,9 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
     if (msg.type === "load") {
       model = msg.model;
       self.postMessage({ type: "download", progress: 0 });
-      try {
-        await getAsr(model);
-      } finally {
-        await dropFinishedParts(); // before answering: the worker is ended right after
-      }
-      self.postMessage({ type: "ready" });
+      await getAsr(model);
+      // the library works on even when the phone refused to store the files; say so
+      self.postMessage({ type: "ready", saved: (await downloadedModels()).has(model) });
       return;
     }
 

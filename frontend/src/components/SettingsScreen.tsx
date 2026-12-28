@@ -26,9 +26,15 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [est, setEst] = useState<{ usage: number; quota: number } | null>(null);
   const [remove, setRemove] = useState<string | null>(null);
+  const [safe, setSafe] = useState<boolean | null>(null);
+  const protect = async () => {
+    const ok = await navigator.storage?.persist?.().catch(() => false);
+    setSafe(!!ok);
+  };
 
   useEffect(() => {
     void storageEstimate().then(setEst);
+    void navigator.storage?.persisted?.().then(setSafe, () => {});
   }, [downloads.done]);
 
   const exportBackup = () => {
@@ -59,7 +65,7 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
           <small>
             <bdi>{num(MODEL_MB[model])} MB</bdi>
             {busy === undefined && saved !== undefined && <span> · {fill(t.partSaved, { n: num(saved) })}</span>}
-            {busy === undefined && downloads.failed[model] && <span className="bad"> · {t.downloadFailed}</span>}
+            {busy === undefined && downloads.failed[model] && <span className="bad"> · {downloads.failed[model] === "space" ? t.notSaved : t.downloadFailed}</span>}
           </small>
           {busy !== undefined && <i className="bar2"><u style={{ width: `${busy}%` }} /></i>}
         </span>
@@ -177,7 +183,18 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
           </div>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={onRestore} />
           {msg && <p className={`hint${msg.ok ? "" : " bad"}`} role="status">{msg.text}</p>}
+          </div>
+
+        <div className="card">
+          <h4>{t.storageTitle}</h4>
           {est && <p className="hint">{t.storageUsed}: <bdi>{formatBytes(est.usage) || "0 KB"} / {formatBytes(est.quota)}</bdi></p>}
+          {safe === true && <p className="hint">{t.storageSafe}</p>}
+          {safe === false && (
+            <>
+              <p className="hint bad">{t.storageRisk}</p>
+              <button type="button" className="soft wide" onClick={() => void protect()}>{t.storageProtect}</button>
+            </>
+          )}
         </div>
       </Page>
 

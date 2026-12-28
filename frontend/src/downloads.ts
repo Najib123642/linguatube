@@ -1,13 +1,14 @@
 /** Model downloads started from Settings; they carry on while other screens are open. */
 import { useSyncExternalStore } from "react";
-import { deleteModel, downloadedModels, dropFinishedParts, keepStorage, partialModels } from "./models";
+import { deleteModel, downloadedModels, keepStorage, partialModels } from "./models";
 
 export interface Downloads {
   /** Models already on this device. */
   done: Set<string>;
   /** Models being downloaded now: percent. */
   busy: Record<string, number>;
-  failed: Record<string, boolean>;
+  /** "space": it arrived, but the phone did not keep it. */
+  failed: Record<string, "net" | "space">;
   /** Stopped part-way: percent already saved; the download carries on from there. */
   partial: Record<string, number>;
 }
@@ -21,7 +22,6 @@ const set = (p: Partial<Downloads>) => {
 const without = <T,>(o: Record<string, T>, k: string) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k)) as Record<string, T>;
 
 export async function refreshDownloads() {
-  await dropFinishedParts();
   set({ done: await downloadedModels(), partial: await partialModels() });
 }
 
@@ -44,7 +44,10 @@ function downloadModel(model: string, onProgress: (percent: number) => void): { 
     fail = reject;
     worker.onmessage = (e: MessageEvent) => {
       if (e.data.type === "download") onProgress(e.data.progress);
-      else if (e.data.type === "ready") resolve();
+      else if (e.data.type === "ready") {
+        if (e.data.saved === false) reject(new Error("not-saved"));
+        else resolve();
+      }
       else if (e.data.type === "error") reject(new Error(e.data.message || "model"));
     };
     worker.onerror = (e) => reject(new Error(e.message || "worker-crash"));
@@ -80,7 +83,7 @@ async function holdScreen() {
   }
 }
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void holdScreen());
-window.addEventListener("online", () => Object.keys(state.failed).forEach((m) => void startDownload(m)));
+window.addEventListener("online", () => Object.keys(state.failed).forEach((m) => state.failed[m] === "net" && void startDownload(m)));
 
 export async function startDownload(model: string) {
   if (state.busy[model] !== undefined) return;
@@ -88,8 +91,8 @@ export async function startDownload(model: string) {
   void holdScreen();
   try {
     await downloadModel(model, (p) => set({ busy: { ...state.busy, [model]: Math.min(99, Math.round(p)) } })).done;
-  } catch {
-    set({ failed: { ...state.failed, [model]: true } });
+  } catch (e) {
+    set({ failed: { ...state.failed, [model]: (e as Error).message === "not-saved" ? "space" : "net" } });
   }
   set({ busy: without(state.busy, model) });
   void holdScreen();
