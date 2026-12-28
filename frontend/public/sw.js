@@ -1,4 +1,7 @@
-const CACHE_NAME = "linguatube-v3";
+const CACHE_NAME = "linguatube-v4";
+// The audio engine (ffmpeg) and speech runtime: large files with a hash in the name, kept so
+// subtitles can be made with no internet.
+const ENGINE_CACHE = "linguatube-engine-v1";
 const STATIC_ASSETS = ["/", "/index.html"];
 
 // On install, keep the app shell AND the scripts/styles it needs, so the very first visit already works offline.
@@ -24,7 +27,9 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((names) =>
       Promise.all(
         names
-          .filter((name) => name !== CACHE_NAME)
+          // Only this app's old page caches. NEVER the others: "transformers-cache" holds the
+          // downloaded speech models, and deleting it forced a new download after every update.
+          .filter((name) => /^linguatube-v\d+$/.test(name) && name !== CACHE_NAME)
           .map((name) => caches.delete(name))
       )
     )
@@ -37,6 +42,19 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
+
+  if (request.method === "GET" && url.origin === self.location.origin && url.pathname.startsWith("/assets/") && url.pathname.endsWith(".wasm")) {
+    event.respondWith(
+      caches.open(ENGINE_CACHE).then(async (cache) => {
+        const hit = await cache.match(request);
+        if (hit) return hit;
+        const response = await fetch(request);
+        if (response.status === 200) cache.put(request, response.clone()).catch(() => {});
+        return response;
+      }),
+    );
+    return;
+  }
 
   if (
     request.method !== "GET" ||

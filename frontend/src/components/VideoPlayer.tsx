@@ -112,13 +112,13 @@ export default function VideoPlayer({ videoId, onTimeUpdate, onEnded, playbackRa
       await loadYouTubeAPI();
       if (!mounted || !containerRef.current) return;
 
-      if (playerRef.current) {
-        playerRef.current.destroy();
-      }
-
       playingRef.current = false;
 
-      playerRef.current = new window.YT.Player(containerRef.current, {
+      // the API swaps this element for an iframe, so it is made by hand: React only owns the wrapper
+      const host = document.createElement("div");
+      containerRef.current.replaceChildren(host);
+
+      playerRef.current = new window.YT.Player(host, {
         videoId,
         playerVars: {
           autoplay: 1,
@@ -159,6 +159,8 @@ export default function VideoPlayer({ videoId, onTimeUpdate, onEnded, playbackRa
     return () => {
       mounted = false;
       stopTracking();
+      try { playerRef.current?.destroy?.(); } catch { /* not ready yet */ }
+      playerRef.current = null;
     };
     // Only re-init when videoId changes. Callbacks are stabilized via refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -174,5 +176,5 @@ export default function VideoPlayer({ videoId, onTimeUpdate, onEnded, playbackRa
     }
   }, [playbackRate]);
 
-  return <div ref={containerRef} />;
+  return <div ref={containerRef} className="player" />;
 }

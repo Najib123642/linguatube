@@ -124,3 +124,6 @@ export function formatEta(seconds: number): string {
   if (m < 60) return `${m} min`;
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
 }
+
+/** The word without punctuation, in any alphabet (English, Persian, Russian...). */
+export const cleanWord = (w: string) => w.replace(/[^\p{L}\p{M}\p{N}_'-]/gu, "").replace(/^['-]+|['-]+$/g, "");

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
+import Icon from "../ui/Icon";
 
 const VISITED_KEY = "linguatube_visited";
 
@@ -32,24 +33,15 @@ export default function Onboarding({ onComplete }: Props) {
   };
 
   return (
-    <div className="onboarding" role="dialog" aria-labelledby="onboarding-title">
-      <div className="onboarding__icon" aria-hidden="true">L</div>
+    <div className="ou onboarding" role="dialog" aria-labelledby="onboarding-title">
       <h1 className="onboarding__name" id="onboarding-title">{t.appName}</h1>
       <p className="onboarding__tagline">{t.tagline}</p>
-      <div className="onboarding__features">
-        <div className="onboarding__feature">
-          <span aria-hidden="true">&#127916;</span> {t.feature1}
-        </div>
-        <div className="onboarding__feature">
-          <span aria-hidden="true">&#128214;</span> {t.feature2}
-        </div>
-        <div className="onboarding__feature">
-          <span aria-hidden="true">&#127758;</span> {t.feature3}
-        </div>
-      </div>
-      <button className="onboarding__start-btn" onClick={handleStart}>
-        {t.getStarted}
-      </button>
+      <ul className="card">
+        <li><Icon name="image" size={20} /> {t.feature1}</li>
+        <li><Icon name="captions" size={20} /> {t.feature2}</li>
+        <li><Icon name="languages" size={20} /> {t.feature3}</li>
+      </ul>
+      <button className="black wide" onClick={handleStart}>{t.getStarted}</button>
     </div>
   );
 }

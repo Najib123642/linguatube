@@ -93,15 +93,17 @@ const offlineNow = () => typeof navigator !== "undefined" && navigator.onLine ==
 
 export async function translateWord(
   text: string,
-  targetLang: string = "fa"
+  targetLang: string = "fa",
+  sourceLang: string = "en",
 ): Promise<TranslationResult> {
   const normalized = text.toLowerCase().trim();
-  const key = `${normalized}:${targetLang}`;
+  const key = sourceLang === "en" ? `${normalized}:${targetLang}` : `${sourceLang}:${normalized}:${targetLang}`;
 
   const cached = translationCache.get(key) ?? readCache<TranslationResult>(WORD_KEY)[key];
   if (cached) return cached;
 
   const fromDictionary = async (): Promise<TranslationResult | null> => {
+    if (sourceLang !== "en") return null; // the built-in dictionary is English only
     const m = await lookupOffline(normalized, targetLang);
     return m ? { original: normalized, translated: m, pronunciation: null, offline: true } : null;
   };

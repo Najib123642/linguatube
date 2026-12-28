@@ -8,16 +8,22 @@ interface I18nContextValue {
   lang: UILang;
   t: Strings;
   toggleLang: () => void;
+  setLang: (lang: UILang) => void;
   isRtl: boolean;
 }
 
 const strings: Record<UILang, Strings> = { en, fa };
-const I18nContext = createContext<I18nContextValue>({ lang: "en", t: en, toggleLang: () => {}, isRtl: false });
+const I18nContext = createContext<I18nContextValue>({ lang: "en", t: en, toggleLang: () => {}, setLang: () => {}, isRtl: false });
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLang] = useState<UILang>(() => {
+    // the new design is Persian: switch once, after that the choice in Settings wins
+    if (!localStorage.getItem("linguatube_oneui")) {
+      localStorage.setItem("linguatube_oneui", "1");
+      return "fa";
+    }
     const saved = localStorage.getItem("linguatube_ui_lang");
-    return saved === "fa" ? "fa" : "en";
+    return saved === "en" ? "en" : "fa";
   });
 
   useEffect(() => {
@@ -30,7 +36,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const isRtl = lang === "fa";
 
   return (
-    <I18nContext.Provider value={{ lang, t: strings[lang], toggleLang, isRtl }}>
+    <I18nContext.Provider value={{ lang, t: strings[lang], toggleLang, setLang, isRtl }}>
       {children}
     </I18nContext.Provider>
   );

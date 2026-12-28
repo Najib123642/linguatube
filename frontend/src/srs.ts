@@ -46,6 +46,9 @@ export function review(word: string, correct: boolean, now = Date.now()) {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* storage full */ }
 }
 
+/** How well a word is known: 0 (new or forgotten) to 5. */
+export const boxOf = (word: string): number => load()[norm(word)]?.box ?? 0;
+
 /** Due words first (oldest due first), then the rest soonest-due first. */
 export function sortByDue<T extends { word: string }>(items: T[], now = Date.now()): T[] {
   const s = load();

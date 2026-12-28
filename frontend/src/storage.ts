@@ -1,4 +1,5 @@
 /** Small localStorage helpers: resume position, per-video sync, settings, backup. */
+import type { MultiQuality, Quality } from "./models";
 
 const POS = "linguatube_pos_";
 const SYNC = "linguatube_sync_";
@@ -96,6 +97,8 @@ export function saveTrack(id: string, track: number) {
 export function clearVideoExtras(id: string) {
   try {
     localStorage.removeItem(TRACK + id);
+    localStorage.removeItem(SUBLANG + id);
+    localStorage.removeItem(SUBTRACK + id);
     localStorage.removeItem(POS + id);
     localStorage.removeItem(SYNC + id);
     localStorage.removeItem(PARTIAL + id);
@@ -120,21 +123,88 @@ export function saveTargetLang(code: string) {
   }
 }
 
+/* ── spoken language of a video, and the audio track its subtitles come from ── */
+
+const SUBLANG = "linguatube_sublang_";
+const SUBTRACK = "linguatube_subtrack_";
+
+/** The language spoken in the video (what the subtitles are written in). */
+export function loadSubLang(id: string): string {
+  try {
+    return localStorage.getItem(SUBLANG + id) || "en";
+  } catch {
+    return "en";
+  }
+}
+
+/** Separate from the track being played: someone may listen in Persian and want English subtitles. */
+export function loadSubTrack(id: string): number | null {
+  try {
+    const v = localStorage.getItem(SUBTRACK + id);
+    return v == null ? null : Number(v);
+  } catch {
+    return null;
+  }
+}
+
+export function saveSubChoice(id: string, lang: string, track?: number) {
+  try {
+    localStorage.setItem(SUBLANG + id, lang);
+    if (track === undefined) localStorage.removeItem(SUBTRACK + id);
+    else localStorage.setItem(SUBTRACK + id, String(track));
+  } catch {
+    /* ignore */
+  }
+}
+
 /* ── settings ── */
 
 export type SubSize = "s" | "m" | "l" | "xl";
+export type SubStyle = "simple" | "big" | "ring" | "dust";
 export interface Settings {
   subSize: SubSize;
   autoPause: boolean;
+  style: SubStyle;
+  showSubs: boolean;
+  repeat: boolean;
+  speed: number;
+  quality: Quality;
+  multi: MultiQuality;
+  /** Spoken languages the person makes subtitles from. */
+  heard: string[];
+  /** Full screen: crop to fill, or show the whole picture. */
+  fill: boolean;
+  /** Full screen: turn sideways on an upright phone. */
+  land: boolean;
+  /** Keep the screen on while subtitles are being made. */
+  awake: boolean;
 }
 export const SUB_SCALE: Record<SubSize, number> = { s: 0.85, m: 1, l: 1.25, xl: 1.5 };
+export const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+function phoneWithLittleMemory(): boolean {
+  try {
+    return window.matchMedia("(pointer: coarse)").matches && ((navigator as any).deviceMemory ?? 4) < 4;
+  } catch {
+    return false;
+  }
+}
 
 export function loadSettings(): Settings {
-  const d: Settings = { subSize: "m", autoPause: false };
+  const d: Settings = {
+    subSize: "m", autoPause: false, style: "simple", showSubs: true, repeat: false, speed: 1,
+    quality: phoneWithLittleMemory() ? "fast" : "accurate", multi: "light", heard: ["en"],
+    fill: true, land: true, awake: true,
+  };
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS) || "{}");
     if (raw.subSize in SUB_SCALE) d.subSize = raw.subSize;
-    if (typeof raw.autoPause === "boolean") d.autoPause = raw.autoPause;
+    if (["simple", "big", "ring", "dust"].includes(raw.style)) d.style = raw.style;
+    for (const k of ["autoPause", "showSubs", "repeat", "fill", "land", "awake"] as const) if (typeof raw[k] === "boolean") d[k] = raw[k];
+    if (SPEEDS.includes(raw.speed)) d.speed = raw.speed;
+    if (["fast", "accurate", "best"].includes(raw.quality)) d.quality = raw.quality;
+    if (["light", "strong"].includes(raw.multi)) d.multi = raw.multi;
+    if (Array.isArray(raw.heard)) d.heard = [...new Set(["en", ...raw.heard.filter((x: unknown) => typeof x === "string")])] as string[];
   } catch {
     /* defaults */
   }
