@@ -8,6 +8,24 @@ const say = (s) => { console.log(s); lines.push(s); fs.writeFileSync(`${OUT}/rep
 const ok = (n, c, x) => say(`${c ? "PASS" : "FAIL"}  ${n}${x === undefined ? "" : "  -> " + JSON.stringify(x)}`);
 const adb = (c) => { try { return execSync(`adb ${c}`, { encoding: "utf8" }); } catch (e) { return String(e.stdout || e.message); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* tap something on a native screen, found by its text or description */
+const tapUi = async (label, ms = 15000) => {
+  const t0 = Date.now();
+  do {
+    adb("shell uiautomator dump /sdcard/u.xml");
+    const xml = adb("shell cat /sdcard/u.xml");
+    for (const node of xml.match(/<node [^>]*>/g) || []) {
+      const get = (k) => (node.match(new RegExp(` ${k}="([^"]*)"`)) || [])[1] || "";
+      if (label.test(get("text")) || label.test(get("content-desc"))) {
+        const [x1, y1, x2, y2] = get("bounds").match(/\d+/g).map(Number);
+        adb(`shell input tap ${(x1 + x2) >> 1} ${(y1 + y2) >> 1}`);
+        return true;
+      }
+    }
+    await sleep(1000);
+  } while (Date.now() - t0 < ms);
+  return false;
+};
 const front = () => (adb("shell dumpsys activity activities").match(/(topResumedActivity|mResumedActivity)[^\n]*/) || [""])[0];
 
 (async () => {
@@ -43,7 +61,7 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     await page.locator(".row.pack").first().scrollIntoViewIfNeeded();
     await shot("03-settings");
     const rows = await page.locator(".row.pack").allInnerTexts();
-    ok("fast model listed as inside the app", rows.some((r) => r.includes("سریع") && r.includes("داخل")), rows.map((r) => r.replace(/\n/g, " | ")));
+    ok("fast model listed as inside the app", rows.some((r) => r.includes("سریع") && r.includes("آماده")), rows.map((r) => r.replace(/\n/g, " | ")));
     await page.click(".nav button >> nth=0"); await sleep(800);
   });
 
@@ -52,12 +70,13 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     ok("network is off", !/1 received/.test(adb("shell ping -c 1 -W 2 8.8.8.8")));
     await page.click(".black.wide >> text=ویدیو"); await sleep(5000);
     await shot("04-picker");
-    if (!(await device.info({ text: "speech.mp4" }).catch(() => null))) {
-      await device.tap({ desc: "Show roots" }).catch(() => {}); await sleep(1500);
-      await device.tap({ text: "Downloads" }).catch(() => {}); await sleep(2500);
-      await shot("04b-picker");
+    if (!(await tapUi(/speech\.mp4/, 4000))) {
+      say("roots: " + (await tapUi(/^Show roots$/))); await sleep(1500);
+      await shot("04c-roots");
+      say("downloads: " + (await tapUi(/^Downloads?$/))); await sleep(2500);
+      await shot("04d-downloads");
+      ok("file chosen in the phone's picker", await tapUi(/speech\.mp4/));
     }
-    await device.tap({ text: "speech.mp4" }, { timeout: 20000 });
     await sleep(6000);
     await shot("05-picked");
     ok("picked video opens", await page.evaluate(() => { const v = document.querySelector(".vcard video"); return !!v && v.videoWidth > 0 && v.duration > 3; }));
