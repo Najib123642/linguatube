@@ -1,0 +1,103 @@
+# temporary
+name: Smoke
+
+on:
+  push:
+    branches: [tmp/smoke]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build the web part for the app
+        run: |
+          npm install --no-audit --no-fund
+          VITE_ANDROID=1 npm run build
+
+      - name: Pack the small English speech model into the app
+        run: |
+          base=https://huggingface.co/Xenova/whisper-tiny.en/resolve/main
+          dir=dist/models/Xenova/whisper-tiny.en
+          mkdir -p "$dir/onnx"
+          for f in config.json generation_config.json preprocessor_config.json tokenizer.json tokenizer_config.json \
+                   onnx/encoder_model_quantized.onnx onnx/decoder_model_merged_quantized.onnx; do
+            curl -fsSL --retry 5 --retry-all-errors -o "$dir/$f" "$base/$f"
+          done
+          du -sh dist/models dist
+
+      - name: Build the APK
+        run: |
+          npx cap sync android
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/linguatube.keystore"
+            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/linguatube.keystore"
+            kind=release
+          else
+            echo "::warning::No signing secrets: this is a test build. A later signed build will not install over it."
+            kind=debug
+          fi
+          cd android
+          chmod +x gradlew
+          if ! ./gradlew --no-daemon "assemble${kind^}" > build.log 2>&1; then
+            tail -n 80 build.log
+            echo "::error::$(grep -E -A6 '(error:|What went wrong)' build.log | head -n 40 | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          fi
+          cp "app/build/outputs/apk/$kind/app-$kind.apk" "$RUNNER_TEMP/LinguaTube.apk"
+          echo "KIND=$kind" >> "$GITHUB_ENV"
+          ls -lh "$RUNNER_TEMP/LinguaTube.apk"
+
+      - name: A short spoken video
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
+          mkdir -p /tmp/smoke-out /tmp/pw
+          espeak-ng -v en-us -s 140 -w /tmp/say.wav "A little river runs between the hills. The morning light is soft and warm."
+          ffmpeg -loglevel error -f lavfi -i color=c=0x335577:s=640x360:r=25 -i /tmp/say.wav -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac /tmp/speech.mp4
+          cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null
+
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Run the app on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb install "$RUNNER_TEMP/LinguaTube.apk"
+            adb push /tmp/speech.mp4 /sdcard/Download/speech.mp4
+            adb shell content call --uri content://media/external_primary/file --method scan_volume --arg external_primary || true
+            timeout 900 node ../.github/smoke/run.cjs
+
+      - name: Keep the results
+        if: always()
+        run: |
+          cd /tmp/smoke-out
+          mkdir -p frontend && echo '{ "git": { "deploymentEnabled": false } }' > frontend/vercel.json
+          git init -q && git checkout -q -b tmp/smoke-out && git add -A
+          git -c user.name=smoke -c user.email=smoke@localhost commit -qm results
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" tmp/smoke-out
