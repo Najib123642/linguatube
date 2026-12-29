@@ -70,17 +70,17 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     ok("network is off", !/1 received/.test(adb("shell ping -c 1 -W 2 8.8.8.8")));
     await page.click(".black.wide >> text=ویدیو"); await sleep(5000);
     await shot("04-picker");
-    if (!(await tapUi(/speech\.mp4/, 4000))) {
+    if (!(await tapUi(/^speech\.mp4$/, 4000))) {
       say("roots: " + (await tapUi(/^Show roots$/))); await sleep(1500);
       await shot("04c-roots");
       say("downloads: " + (await tapUi(/^Downloads?$/))); await sleep(2500);
       await shot("04d-downloads");
-      ok("file chosen in the phone's picker", await tapUi(/speech\.mp4/));
+      ok("file chosen in the phone's picker", await tapUi(/^speech\.mp4$/));
     }
     await sleep(6000);
     await shot("05-picked");
     ok("picked video opens", await page.evaluate(() => { const v = document.querySelector(".vcard video"); return !!v && v.videoWidth > 0 && v.duration > 3; }));
-    const stored = await page.evaluate(() => new Promise((res) => { const r = indexedDB.open("linguatube", 1); r.onsuccess = () => { const s = r.result.transaction("videos").objectStore("videos"); const k = s.getAllKeys(); k.onsuccess = () => { const h = k.result.find((x) => String(x).endsWith("#h")); if (!h) return res({ keys: k.result.map(String) }); const g = s.get(h); g.onsuccess = () => res({ keys: k.result.map(String), handle: g.result }); }; }; }));
+    const stored = await page.evaluate(() => new Promise(async (res) => { if (!(await indexedDB.databases()).some((d) => d.name === "linguatube")) return res({ keys: [] }); const r = indexedDB.open("linguatube", 1); r.onsuccess = () => { const s = r.result.transaction("videos").objectStore("videos"); const k = s.getAllKeys(); k.onsuccess = () => { const h = k.result.find((x) => String(x).endsWith("#h")); if (!h) return res({ keys: k.result.map(String) }); const g = s.get(h); g.onsuccess = () => res({ keys: k.result.map(String), handle: g.result }); }; }; }));
     ok("lasting pointer to the file saved, no copy", !!stored.handle?.native && stored.keys.length === 1, stored);
     const t0 = Date.now();
     await page.locator(".black.wide").first().click();
