@@ -39,6 +39,8 @@ import SettingsScreen from "./components/SettingsScreen";
 import { AddSheet, AudioSheet, BulkSheet, ImportSheet, LangSheet, LineSheet, LinkSheet, MakeSheet, SyncSheet, TextSheet } from "./components/Sheets";
 import { errorText as jobError, runningText } from "./components/jobText";
 import InstallPrompt from "./components/InstallPrompt";
+import { UpdateBanner } from "./components/AppUpdate";
+import { startUpdates } from "./updates";
 import Onboarding from "./components/Onboarding";
 
 // Movies are read in small pieces, so the limit is about sanity, not memory.
@@ -137,6 +139,7 @@ function App() {
   const resumeRef = useRef(false);
 
   useEffect(() => { prefetchDictionary(); void refreshDownloads(); }, []);
+  useEffect(() => { startUpdates(); }, []);
   useEffect(() => {
     document.documentElement.style.setProperty("--sub-scale", String(SUB_SCALE[settings.subSize]));
   }, [settings.subSize]);
@@ -901,6 +904,7 @@ function App() {
             ))}
           </div>
         )}
+        <UpdateBanner onOpen={() => goScreen("set")} />
         <InstallPrompt />
       </div>
     );
