@@ -31,6 +31,7 @@ final class Updates {
     private static final String PREFS = "LinguaUpdate";
     private static final String TRIAL = "trial";
     private static final String TRIES = "tries";
+    private static final String PREVIOUS = "previous"; // the last web part that did start
 
     /** Thrown when the update needs files this APK does not have. */
     static final class NeedsApk extends IOException {}
@@ -60,16 +61,20 @@ final class Updates {
         return !prefs(c).getString(TRIAL, "").isEmpty();
     }
 
-    /** Use the web part inside the APK again. */
-    static void forget(Context c) {
-        web(c).edit().putString(com.getcapacitor.plugin.WebView.CAP_SERVER_PATH, "").commit();
+    /** Drop the web part on trial. Returns the folder to use instead, or "" for the one inside the APK. */
+    static String forget(Context c) {
+        String previous = prefs(c).getString(PREVIOUS, "");
+        if (!previous.isEmpty() && !new File(previous, "index.html").exists()) previous = "";
+        web(c).edit().putString(com.getcapacitor.plugin.WebView.CAP_SERVER_PATH, previous).commit();
         prefs(c).edit().clear().commit();
+        return previous;
     }
 
-    /** Back to the APK's own web part while the app is open. */
+    /** The same while the app is open. */
     static void rollBack(Bridge bridge) {
-        forget(bridge.getContext());
-        bridge.setServerAssetPath("public");
+        String previous = forget(bridge.getContext());
+        if (previous.isEmpty()) bridge.setServerAssetPath("public");
+        else bridge.setServerBasePath(previous);
     }
 
     /** The page started: keep this web part and throw away older ones. */
@@ -120,7 +125,9 @@ final class Updates {
 
     /** Remember the new folder for the next starts, on trial. */
     static void use(Context c, File dir) {
-        prefs(c).edit().putString(TRIAL, dir.getAbsolutePath()).putInt(TRIES, 0).commit();
+        String previous = web(c).getString(com.getcapacitor.plugin.WebView.CAP_SERVER_PATH, "");
+        if (previous.equals(dir.getAbsolutePath()) || onTrial(c)) previous = prefs(c).getString(PREVIOUS, "");
+        prefs(c).edit().putString(TRIAL, dir.getAbsolutePath()).putString(PREVIOUS, previous).putInt(TRIES, 0).commit();
         web(c).edit().putString(com.getcapacitor.plugin.WebView.CAP_SERVER_PATH, dir.getAbsolutePath()).commit();
     }
 
