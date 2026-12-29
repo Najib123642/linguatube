@@ -14,9 +14,6 @@ jobs:
     defaults:
       run:
         working-directory: frontend
-    env:
-      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -30,7 +27,9 @@ jobs:
       - name: Build the web part for the app
         run: |
           npm install --no-audit --no-fund
-          VITE_ANDROID=1 npm run build
+          VITE_ANDROID=1 VITE_BUILD=100 VITE_UPDATE_URL=http://10.0.2.2:8080/update.json npm run build
+          # test only: the fake update server is plain http
+          sed -i 's|<application|<application android:usesCleartextTraffic="true"|' android/app/src/main/AndroidManifest.xml
 
       - name: Pack the small English speech model into the app
         run: |
@@ -46,14 +45,7 @@ jobs:
       - name: Build the APK
         run: |
           npx cap sync android
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/linguatube.keystore"
-            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/linguatube.keystore"
-            kind=release
-          else
-            echo "::warning::No signing secrets: this is a test build. A later signed build will not install over it."
-            kind=debug
-          fi
+          kind=debug
           cd android
           chmod +x gradlew
           if ! ./gradlew --no-daemon "assemble${kind^}" > build.log 2>&1; then
@@ -64,6 +56,37 @@ jobs:
           cp "app/build/outputs/apk/$kind/app-$kind.apk" "$RUNNER_TEMP/LinguaTube.apk"
           echo "KIND=$kind" >> "$GITHUB_ENV"
           ls -lh "$RUNNER_TEMP/LinguaTube.apk"
+
+      - name: Fake newer versions for the update test
+        run: |
+          cp -r dist/models /tmp/models
+          VITE_ANDROID=1 VITE_BUILD=101 VITE_UPDATE_URL=http://10.0.2.2:8080/update.json npm run build
+          cp -r /tmp/models dist/models
+          mkdir -p /tmp/upd
+          # pack <folder> <zip name>: the same commands as android.yml
+          pack() {
+            ( cd "$1"
+              { find models -type f; find . -type f -name '*.wasm' | sed 's|^\./||'; } | sort -u > update-keep.txt
+              zip -q -r "/tmp/upd/$2.zip" . -x 'models/*' -x '*.wasm' )
+          }
+          json() { # json <version> <native> <zip> [sha]
+            printf '{"version":%s,"native":%s,"size":%s,"sha256":"%s","url":"http://10.0.2.2:8080/%s.zip"}\n' \
+              "$1" "$2" "$(stat -c %s /tmp/upd/$3.zip)" "${4:-$(sha256sum /tmp/upd/$3.zip | cut -d' ' -f1)}" "$3" > /tmp/upd/$1.json
+          }
+          pack dist good
+          cp -r dist /tmp/broken && echo '<!doctype html><body>broken</body>' > /tmp/broken/index.html
+          pack /tmp/broken broken
+          cp -r /tmp/upd/good.zip /tmp/upd/missing.zip
+          mkdir /tmp/miss && ( cd /tmp/miss && unzip -q /tmp/upd/good.zip update-keep.txt && echo models/not-in-the-apk.bin >> update-keep.txt && zip -q /tmp/upd/missing.zip update-keep.txt )
+          json 101 1 good
+          json 102 1 broken
+          json 103 2 good
+          json 104 1 missing
+          json 105 1 good 0000
+          json 106 1 broken
+          ls -l /tmp/upd
+          cp /tmp/upd/101.json /tmp/upd/update.json
+          cd /tmp/upd && nohup python3 -m http.server 8080 > /tmp/http.log 2>&1 &
 
       - name: A short spoken video
         run: |
