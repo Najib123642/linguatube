@@ -1,3 +1,4 @@
+import { APP, BUNDLED_MODEL } from "../app";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { buildBackup, downloadText, restoreBackup, storageEstimate, SPEEDS, type Settings, type SubSize, type SubStyle } from "../storage";
@@ -71,6 +72,8 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
         </span>
         {busy !== undefined ? (
           <em className="pct">{num(busy)}٪</em>
+        ) : APP && model === BUNDLED_MODEL ? (
+          <span className="have"><Icon name="circle-check" size={17} weight={2.2} /> {t.builtIn}</span>
         ) : have ? (
           <>
             <span className="have"><Icon name="circle-check" size={17} weight={2.2} /> {t.downloaded}</span>
@@ -189,7 +192,7 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
           <h4>{t.storageTitle}</h4>
           {est && <p className="hint">{t.storageUsed}: <bdi>{formatBytes(est.usage) || "0 KB"} / {formatBytes(est.quota)}</bdi></p>}
           {safe === true && <p className="hint">{t.storageSafe}</p>}
-          {safe === false && (
+          {safe === false && !APP && (
             <>
               <p className="hint bad">{t.storageRisk}</p>
               <button type="button" className="soft wide" onClick={() => void protect()}>{t.storageProtect}</button>

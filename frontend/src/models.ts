@@ -1,5 +1,7 @@
 /** The speech models: which one a video needs, whether it is already on the device, download and delete. */
 
+import { APP, BUNDLED_MODEL } from "./app";
+
 export type Quality = "fast" | "accurate" | "best";
 export type MultiQuality = "light" | "strong";
 
@@ -33,6 +35,7 @@ const CACHE = "transformers-cache";
 const PARTS = ["encoder_model_quantized.onnx", "decoder_model_merged_quantized.onnx"];
 
 export async function downloadedModels(): Promise<Set<string>> {
+  const inside = APP ? [BUNDLED_MODEL] : [];
   try {
     const urls = (await (await caches.open(CACHE)).keys()).map((r) => r.url);
     // weights that are complete in their pieces count too (that is where they are kept now)
@@ -45,10 +48,10 @@ export async function downloadedModels(): Promise<Set<string>> {
     }
     for (const [url, p] of pieces) if (p.total > 0 && p.size >= p.total) urls.push(url);
     return new Set(
-      Object.keys(MODEL_MB).filter((m) => PARTS.every((f) => urls.some((u) => u.includes(`/${m}/`) && u.endsWith(f)))),
+      inside.concat(Object.keys(MODEL_MB).filter((m) => PARTS.every((f) => urls.some((u) => u.includes(`/${m}/`) && u.endsWith(f))))),
     );
   } catch {
-    return new Set();
+    return new Set(inside);
   }
 }
 
@@ -277,6 +280,12 @@ async function wholeParts(cache: Cache, url: string): Promise<Part[] | null> {
  */
 export const modelStore = {
   async match(key: string): Promise<Response | undefined> {
+    if (APP && key.includes(`/${BUNDLED_MODEL}/resolve/`)) {
+      // ".../resolve/<revision>/<file>": read the copy that came inside the app
+      const file = key.split("/resolve/")[1].split("/").slice(1).join("/").split("?")[0];
+      const inside = await fetch(`/models/${BUNDLED_MODEL}/${file}`).catch(() => undefined);
+      if (inside?.ok && !inside.headers.get("content-type")?.includes("text/html")) return inside;
+    }
     const hit = await (await caches.open(CACHE)).match(key);
     if (hit) return hit;
     if (!BIG.test(key)) return undefined;

@@ -1,6 +1,7 @@
 import type { TranscriptItem, TranslationResult } from "./types";
 import { fromJson3 } from "./subtitles";
 import { lookupOffline } from "./dict";
+import { apiFetch } from "./native";
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
 
@@ -26,7 +27,7 @@ export class TranscriptError extends Error {
 export async function fetchTranscript(videoId: string): Promise<TranscriptItem[]> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/timedtext?v=${encodeURIComponent(videoId)}&lang=en`, {
+    res = await apiFetch(API_BASE, `/timedtext?v=${encodeURIComponent(videoId)}&lang=en`, {
       signal: AbortSignal.timeout(25000),
     });
   } catch {
@@ -116,7 +117,7 @@ export async function translateWord(
 
   try {
     await waitForRateLimit();
-    const res = await fetch(`${API_BASE}/translate`, {
+    const res = await apiFetch(API_BASE, `/translate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: normalized, targetLang }),
@@ -136,7 +137,7 @@ export async function translateWord(
 }
 
 export async function translateLines(lines: string[], targetLang: string): Promise<string[]> {
-  const res = await fetch(`${API_BASE}/translate-batch`, {
+  const res = await apiFetch(API_BASE, `/translate-batch`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ lines, targetLang }),
@@ -173,7 +174,7 @@ export async function fetchDefinition(word: string): Promise<Definition[]> {
   const key = word.toLowerCase();
   const hit = defCache.get(key);
   if (hit) return hit;
-  const res = await fetch(`${API_BASE}/define?word=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(9000) });
+  const res = await apiFetch(API_BASE, `/define?word=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(9000) });
   if (!res.ok) throw new Error("no definition");
   const data = await res.json();
   const list = (data.meanings || []) as Definition[];

@@ -17,6 +17,7 @@ import { trackForLang } from "./languages";
 import { clearPartial, loadPartial, loadSettings, loadSubLang, loadSubTrack, savePartial, storageEstimate } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
 import { deleteVideo, loadVideo, saveVideo } from "./videoStore";
+import { APP, holdScreenInApp } from "./native";
 
 export type JobStatus = "queued" | "running" | "stopped" | "needs-file" | "done" | "error";
 
@@ -103,6 +104,7 @@ function silentWavUrl(): string {
 }
 
 async function acquireLock() {
+  if (APP) return holdScreenInApp("jobs", loadSettings().awake);
   try {
     lock?.release().catch(() => {});
     lock = loadSettings().awake ? (await (navigator as any).wakeLock?.request("screen")) ?? null : null;
@@ -131,6 +133,7 @@ function startKeepAlive() {
 }
 
 function stopKeepAlive() {
+  if (APP) holdScreenInApp("jobs", false);
   lock?.release().catch(() => {});
   lock = null;
   try {
@@ -433,7 +436,7 @@ export function keepFileForLater(id: string, file: File): Promise<void> {
         const est = await storageEstimate();
         const free = est ? est.quota - est.usage : Infinity;
         // a film the phone lets us reopen anyway is only copied when that still leaves room for the models
-        if (file.size < (entry.linked ? free - ROOM_FOR_MODELS : free * 0.9)) {
+        if (!(APP && entry.linked) && file.size < (entry.linked ? free - ROOM_FOR_MODELS : free * 0.9)) {
           const ok = await saveVideo(id, file);
           if (!loadLibrary().some((e) => e.id === id)) await deleteVideo(id); // removed while copying
           else upsertEntry({ id, kind: "local", hasVideo: ok, sizeBytes: file.size });

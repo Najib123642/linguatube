@@ -1,5 +1,7 @@
 /** Keeps picked video files on the device (IndexedDB) so they can be reopened from the library. */
 
+import { APP, Native } from "./native";
+
 const DB_NAME = "linguatube";
 const STORE = "videos";
 
@@ -47,7 +49,7 @@ export async function saveVideo(id: string, file: File): Promise<boolean> {
 /* Besides (or instead of) a copy, a "handle" can be kept: a pointer to the original file on the phone.
    It takes no space, so a film can be opened again even when the browser has no room for a copy. */
 
-export const canPickHandles = () => typeof window !== "undefined" && "showOpenFilePicker" in window;
+export const canPickHandles = () => APP || (typeof window !== "undefined" && "showOpenFilePicker" in window);
 
 export interface Picked {
   file: File;
@@ -56,6 +58,7 @@ export interface Picked {
 
 /** The phone's file picker that lets us reopen the file later. [] = closed by the user, null = not usable here. */
 export async function pickWithHandles(multiple: boolean): Promise<Picked[] | null> {
+  if (APP) return pickInApp(multiple);
   try {
     const handles: any[] = await (window as any).showOpenFilePicker({
       multiple,
@@ -75,7 +78,38 @@ export async function pickWithHandles(multiple: boolean): Promise<Picked[] | nul
   }
 }
 
+/* In the app the native side remembers the file (its handle is `{ native: uri }`). The page still
+   gets the file through an ordinary file input, which the app answers without showing a picker. */
+function chooseFiles(multiple: boolean): Promise<File[]> {
+  return new Promise((done) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "video/*,audio/*";
+    input.multiple = multiple;
+    input.hidden = true;
+    const end = (files: File[]) => {
+      input.remove();
+      done(files);
+    };
+    input.onchange = () => end([...(input.files ?? [])]);
+    input.addEventListener("cancel", () => end([]));
+    document.body.appendChild(input);
+    input.click(); // still inside the tap
+  });
+}
+
+async function pickInApp(multiple: boolean): Promise<Picked[]> {
+  const files = await chooseFiles(multiple);
+  if (!files.length) return [];
+  const known = (await Native.lastPicked().catch(() => ({ files: [] }))).files;
+  return files.map((file, i) => {
+    const hit = known.find((k) => k.name === file.name && k.size === file.size) ?? known[i];
+    return { file, handle: hit ? { native: hit.uri } : undefined };
+  });
+}
+
 export async function saveHandle(id: string, handle: unknown): Promise<boolean> {
+  if (!handle) return false;
   try {
     await run("readwrite", (s) => s.put(handle, `${id}#h`));
     return true;
@@ -96,6 +130,13 @@ export async function openStored(id: string, ask: boolean): Promise<Stored> {
     if (f instanceof Blob) return { file: f as File };
     const handle = await run<any>("readonly", (s) => s.get(`${id}#h`));
     if (!handle) return { file: null, why: "gone" };
+    if (handle.native) {
+      // opening needs a tap, like the browser's permission question
+      if (!ask) return { file: null, why: "denied" };
+      if (!(await Native.reopen({ uri: handle.native })).ok) return { file: null, why: "gone" };
+      const [file] = await chooseFiles(false);
+      return file ? { file } : { file: null, why: "denied" };
+    }
     let allowed = (await handle.queryPermission?.({ mode: "read" })) ?? "granted";
     if (allowed !== "granted" && ask) allowed = await handle.requestPermission({ mode: "read" });
     if (allowed !== "granted") return { file: null, why: "denied" };
@@ -134,6 +175,10 @@ export async function deleteVideo(id: string): Promise<void> {
     /* none */
   }
   try {
+    if (APP) {
+      const handle = await run<any>("readonly", (s) => s.get(`${id}#h`));
+      if (handle?.native) void Native.release({ uri: handle.native }).catch(() => {});
+    }
     await run("readwrite", (s) => s.delete(`${id}#h`));
     await run("readwrite", (s) => s.delete(id));
   } catch {

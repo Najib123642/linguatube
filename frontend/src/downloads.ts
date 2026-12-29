@@ -1,6 +1,7 @@
 /** Model downloads started from Settings; they carry on while other screens are open. */
 import { useSyncExternalStore } from "react";
 import { deleteModel, downloadedModels, keepStorage, partialModels } from "./models";
+import { APP, holdScreenInApp } from "./native";
 
 export interface Downloads {
   /** Models already on this device. */
@@ -67,6 +68,7 @@ let lock: { release: () => Promise<void> } | null = null;
 async function holdScreen() {
   try {
     const want = Object.keys(state.busy).length > 0;
+    if (APP) return holdScreenInApp("download", want);
     if (want && !lock) {
       const got = await (navigator as any).wakeLock?.request("screen");
       got?.addEventListener?.("release", () => {

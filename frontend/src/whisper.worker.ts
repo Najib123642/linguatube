@@ -3,12 +3,17 @@ import { pipeline, env } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
 import { cleanItems } from "./asrClean";
 import { downloadedModels, modelStore, resumableFetch } from "./models";
+import { APP } from "./app";
+import ortWasm from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
+import ortMjs from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url";
 
 env.allowLocalModels = false;
 // a download cut off half way carries on instead of starting from zero
 env.fetch = resumableFetch;
 env.useCustomCache = true;
 env.customCache = modelStore;
+// the app carries the engine inside it instead of fetching it from a CDN
+if (APP) env.backends.onnx.wasm!.wasmPaths = { wasm: ortWasm, mjs: ortMjs };
 
 type InMsg =
   | { type: "load"; model: string }

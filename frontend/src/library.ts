@@ -1,3 +1,4 @@
+import { apiFetch } from "./native";
 import type { TranscriptItem } from "./types";
 import { deleteVideo } from "./videoStore";
 import { clearVideoExtras, clearPartial } from "./storage";
@@ -88,7 +89,7 @@ export const youtubeThumb = (id: string) => `https://i.ytimg.com/vi/${id}/mqdefa
 
 export async function fetchYouTubeTitle(id: string): Promise<string | null> {
   try {
-    const r = await fetch(`${API_BASE}/oembed?v=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(8000) });
+    const r = await apiFetch(API_BASE, `/oembed?v=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
     const d = await r.json();
     return typeof d.title === "string" && d.title ? d.title : null;
