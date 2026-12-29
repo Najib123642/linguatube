@@ -32,8 +32,10 @@ jobs:
 
       - name: Build the web part for the app
         run: |
+          if [ "$GITHUB_REF_NAME" = main ]; then channel=app; else channel=app-test; fi
+          echo "CHANNEL=$channel" >> "$GITHUB_ENV"
           npm install --no-audit --no-fund
-          VITE_ANDROID=1 npm run build
+          VITE_ANDROID=1 VITE_BUILD="$GITHUB_RUN_NUMBER" VITE_CHANNEL="$channel" npm run build
 
       - name: Pack the small English speech model into the app
         run: |
@@ -46,6 +48,21 @@ jobs:
           done
           du -sh dist/models dist
 
+      # The small update the installed app downloads: everything except the big files, which
+      # the app copies out of its own APK. update-keep.txt names those files.
+      - name: Pack the in-app update
+        run: |
+          cd dist
+          { find models -type f; find . -type f -name '*.wasm' | sed 's|^\./||'; } | sort -u > update-keep.txt
+          zip -q -r "$RUNNER_TEMP/update.zip" . -x 'models/*' -x '*.wasm'
+          rm update-keep.txt
+          native=$(sed -n 's/^export const NATIVE_LEVEL = \([0-9]*\);.*/\1/p' ../src/app.ts)
+          printf '{"version":%s,"native":%s,"size":%s,"sha256":"%s","url":"%s"}\n' \
+            "$GITHUB_RUN_NUMBER" "${native:?NATIVE_LEVEL not found}" "$(stat -c %s "$RUNNER_TEMP/update.zip")" \
+            "$(sha256sum "$RUNNER_TEMP/update.zip" | cut -d' ' -f1)" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$CHANNEL/update.zip" > "$RUNNER_TEMP/update.json"
+          cat "$RUNNER_TEMP/update.json"
+
       - name: Build the APK
         run: |
           npx cap sync android
@@ -53,6 +70,9 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/linguatube.keystore"
             export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/linguatube.keystore"
             kind=release
+          elif [ "$GITHUB_REF_NAME" = main ]; then
+            echo "::error::The signing secrets are missing: an unsigned app is never published for users."
+            exit 1
           else
             echo "::warning::No signing secrets: this is a test build. A later signed build will not install over it."
             kind=debug
@@ -72,10 +92,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_REF_NAME" = main ]; then tag=app; extra="--latest"; else tag=app-test; extra="--prerelease"; fi
+          tag="$CHANNEL"
+          if [ "$tag" = app ]; then extra="--latest"; else extra="--prerelease"; fi
           title="LinguaTube Android 1.0.$GITHUB_RUN_NUMBER"
           if [ "$KIND" = debug ]; then title="$title (test build, unsigned)"; fi
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$tag" "$RUNNER_TEMP/LinguaTube.apk" --target "$GITHUB_SHA" --title "$title" \
+          gh release create "$tag" "$RUNNER_TEMP/LinguaTube.apk" "$RUNNER_TEMP/update.zip" "$RUNNER_TEMP/update.json" --target "$GITHUB_SHA" --title "$title" \
             --notes "Built from $GITHUB_SHA. Download LinguaTube.apk on the phone and open it." $extra
           echo "::notice::APK published: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/LinguaTube.apk ($(du -h "$RUNNER_TEMP/LinguaTube.apk" | cut -f1))"
