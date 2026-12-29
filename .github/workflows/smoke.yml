@@ -91,7 +91,7 @@ jobs:
             adb install "$RUNNER_TEMP/LinguaTube.apk"
             adb push /tmp/speech.mp4 /sdcard/Download/speech.mp4
             adb shell content call --uri content://media/external_primary/file --method scan_volume --arg external_primary || true
-            timeout 900 node ../.github/smoke/run.cjs
+            timeout 900 node "$GITHUB_WORKSPACE/.github/smoke/run.cjs"
 
       - name: Keep the results
         if: always()
