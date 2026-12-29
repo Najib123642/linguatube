@@ -29,6 +29,9 @@ const tapUi = async (label, ms = 15000) => {
 const front = () => (adb("shell dumpsys activity activities").match(/(topResumedActivity|mResumedActivity)[^\n]*/) || [""])[0];
 
 (async () => {
+  adb("shell settings put global hide_error_dialogs 1");
+  await sleep(20000);
+  await tapUi(/^Wait$/, 1000);
   const [device] = await android.devices();
   const shot = async (n) => { fs.writeFileSync(`${OUT}/${n}.png`, await device.screenshot()); };
   const logs = [];
