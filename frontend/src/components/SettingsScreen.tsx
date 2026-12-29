@@ -9,6 +9,7 @@ import { TRANSLATION_LANGS } from "../types";
 import { removeDownload, startDownload, useDownloads } from "../downloads";
 import { Line, Page, Seg, Sheet, Switch, fill, useNum } from "../ui/kit";
 import Icon from "../ui/Icon";
+import { UpdateCard } from "./AppUpdate";
 
 interface Props {
   settings: Settings;
@@ -107,6 +108,19 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
   return (
     <>
       <Page title={t.settings} sub={t.settingsSub}>
+        {APP ? (
+          <UpdateCard />
+        ) : (
+          <div className="card">
+            <a className="opt" href="/download">
+              <span>
+                {t.getApp}
+                <small>{t.getAppHint}</small>
+              </span>
+              <span className="chev go-chev"><Icon name="chevron-right" size={18} /></span>
+            </a>
+          </div>
+        )}
         <div className="card">
           <h4>{t.speed}</h4>
           <Seg label={t.speed} value={settings.speed} onChange={(speed) => onChange({ speed })} options={SPEEDS.map((s) => [s, num(s)])} />

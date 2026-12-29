@@ -1,4 +1,4 @@
-const CACHE_NAME = "linguatube-v4";
+const CACHE_NAME = "linguatube-v5";
 // The audio engine (ffmpeg) and speech runtime: large files with a hash in the name, kept so
 // subtitles can be made with no internet.
 const ENGINE_CACHE = "linguatube-engine-v1";

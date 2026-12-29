@@ -54,6 +54,7 @@
 .ou .soft{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 18px;border-radius:999px;background:#f1f1f1;font-weight:600;font-size:13.5px}
 .ou button.wide{display:flex;width:100%;min-height:46px;font-size:15px}
 .ou .feed>.black.wide{width:calc(100% - 8px);margin:0 4px}
+.ou a.black,.ou a.opt{color:inherit;text-decoration:none}
 
 /* subtitle styles other than the bubble */
 .ou .stage{position:relative;height:calc(100% - 44px);min-height:170px;display:flex;flex-direction:column;justify-content:center;gap:12px}

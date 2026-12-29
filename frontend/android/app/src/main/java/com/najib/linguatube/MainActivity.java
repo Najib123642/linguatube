@@ -17,7 +17,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(LinguaNativePlugin.class);
+        Updates.checkAtStart(this); // before the page is chosen
         super.onCreate(savedInstanceState);
+        if (Updates.onTrial(this)) watchTrial();
         getBridge().getWebView().setWebChromeClient(new VideoChromeClient(getBridge()));
 
         // keep the page clear of the status bar, the navigation bar, the camera hole and the keyboard
@@ -44,4 +46,15 @@ public class MainActivity extends BridgeActivity {
             }
         });
     }
+
+    /** An update that does not start within this time is dropped, without waiting for a restart. */
+    void watchTrial() {
+        View content = findViewById(android.R.id.content);
+        content.removeCallbacks(giveUp);
+        content.postDelayed(giveUp, 45_000);
+    }
+
+    private final Runnable giveUp = () -> {
+        if (Updates.onTrial(this) && getBridge() != null) Updates.rollBack(getBridge());
+    };
 }

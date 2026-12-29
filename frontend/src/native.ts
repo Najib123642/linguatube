@@ -15,6 +15,10 @@ interface LinguaNative {
   speak(o: { text: string; lang: string; rate: number }): Promise<void>;
   stopSpeaking(): Promise<void>;
   keepScreenOn(o: { on: boolean }): Promise<void>;
+  appInfo(): Promise<{ nativeLevel: number }>;
+  ready(): Promise<void>;
+  installUpdate(o: { url: string; sha256: string; version: number }): Promise<void>;
+  addListener(event: "updateProgress", cb: (e: { percent: number }) => void): Promise<{ remove(): Promise<void> }>;
 }
 
 export const Native = registerPlugin<LinguaNative>("LinguaNative");

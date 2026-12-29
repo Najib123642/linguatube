@@ -15,6 +15,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -181,6 +182,51 @@ public class LinguaNativePlugin extends Plugin {
             else getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         });
         call.resolve();
+    }
+
+    /* ── small updates (see Updates.java) ── */
+
+    private volatile boolean installing;
+
+    @PluginMethod
+    public void appInfo(PluginCall call) {
+        call.resolve(new JSObject().put("nativeLevel", Updates.NATIVE_LEVEL));
+    }
+
+    /** The page is up: a freshly updated web part is good. */
+    @PluginMethod
+    public void ready(PluginCall call) {
+        Updates.confirm(getContext(), getBridge().getServerBasePath());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        String url = call.getString("url", "");
+        String sha256 = call.getString("sha256", "");
+        int version = call.getInt("version", 0);
+        if (installing || version <= 0 || !url.startsWith("http")) {
+            call.reject("busy");
+            return;
+        }
+        installing = true;
+        new Thread(() -> {
+            try {
+                File dir = Updates.install(getContext(), url, sha256, version, p -> notifyListeners("updateProgress", new JSObject().put("percent", p)));
+                Updates.use(getContext(), dir);
+                call.resolve();
+                getActivity().runOnUiThread(() -> {
+                    getBridge().setServerBasePath(dir.getAbsolutePath());
+                    ((MainActivity) getActivity()).watchTrial();
+                });
+            } catch (Updates.NeedsApk e) {
+                call.reject("needs-apk", "needs-apk");
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            } finally {
+                installing = false;
+            }
+        }).start();
     }
 
     @Override
