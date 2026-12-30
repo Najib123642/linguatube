@@ -205,7 +205,9 @@ export async function moveOldModels(): Promise<void> {
       for (const f of MODEL_FILES) {
         const name = `${model}/${f}`;
         if (k.files.has(name)) continue;
-        const hit = await modelStore.match(modelUrl(model, f));
+        // newer library versions add a "?…" to some cache names, so look without it too
+        const url = modelUrl(model, f);
+        const hit = (await modelStore.match(url)) ?? (await (await caches.open("transformers-cache")).match(url, { ignoreSearch: true }));
         if (hit?.body) await copy(hit, name);
       }
     } catch {

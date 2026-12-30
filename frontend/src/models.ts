@@ -49,7 +49,7 @@ export const modelUrl = (model: string, file: string) => `https://huggingface.co
 /** Android app: model files in the app's own folder, "<model>/<file>" -> where the page can read it. */
 export type StoredFiles = Record<string, { url: string; size: number }>;
 let stored: StoredFiles = {};
-export const useStoredFiles = (files: StoredFiles) => {
+export const setStoredFiles = (files: StoredFiles) => {
   stored = files;
 };
 export const isStored = (model: string) => MODEL_FILES.every((f) => stored[`${model}/${f}`]);
