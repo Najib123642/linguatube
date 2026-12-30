@@ -9,24 +9,83 @@ permissions:
   contents: write
 
 jobs:
-  mem:
+  apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          path: old
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Measure
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build the app people have now (main) and the new one
         run: |
-          mkdir -p /tmp/smoke-out /tmp/pw
-          (cd frontend && npm install --no-audit --no-fund >/dev/null)
-          cp -r .github/mem frontend/mem-tmp && (cd frontend && npx -y esbuild@0.25 mem-tmp/worker.js --bundle --format=esm --platform=browser --outfile=../.github/mem/out.js --external:fs --external:path --external:url --external:sharp --external:onnxruntime-node)
+          base=https://huggingface.co/Xenova/whisper-tiny.en/resolve/main
+          mkdir -p /tmp/tiny/onnx
+          for f in config.json generation_config.json preprocessor_config.json tokenizer.json tokenizer_config.json \
+                   onnx/encoder_model_quantized.onnx onnx/decoder_model_merged_quantized.onnx; do
+            curl -fsSL --retry 5 --retry-all-errors -o "/tmp/tiny/$f" "$base/$f"
+          done
+          build() { # build <frontend folder> <number> <apk>
+            cd "$1"
+            npm install --no-audit --no-fund >/dev/null
+            VITE_ANDROID=1 VITE_BUILD="$2" VITE_UPDATE_URL=http://10.0.2.2:8080/update.json npm run build >/dev/null
+            mkdir -p dist/models/Xenova && cp -r /tmp/tiny dist/models/Xenova/whisper-tiny.en
+            sed -i 's|<application|<application android:usesCleartextTraffic="true"|' android/app/src/main/AndroidManifest.xml
+            npx cap sync android >/dev/null
+            cd android && chmod +x gradlew
+            if ! ./gradlew --no-daemon assembleDebug > build.log 2>&1; then
+              tail -n 80 build.log
+              echo "::error::$(grep -E -A6 '(error:|What went wrong)' build.log | head -n 40 | sed ':a;N;$!ba;s/\n/%0A/g')"
+              exit 1
+            fi
+            cp app/build/outputs/apk/debug/app-debug.apk "$3"
+            cd "$GITHUB_WORKSPACE"
+          }
+          build old/frontend 100 "$RUNNER_TEMP/old.apk"
+          build frontend 101 "$RUNNER_TEMP/new.apk"
+          ls -lh "$RUNNER_TEMP"/*.apk
+
+      - name: Fake update server, test video, tools
+        run: |
+          mkdir -p /tmp/upd /tmp/smoke-out /tmp/pw
+          echo '{"version":101,"native":2,"size":1000000,"sha256":"00","url":"http://10.0.2.2:8080/update.zip"}' > /tmp/upd/update.json
+          (cd /tmp/upd && nohup python3 -m http.server 8080 > /tmp/http.log 2>&1 &)
           sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
           espeak-ng -v en-us -s 140 -w /tmp/say.wav "A little river runs between the hills. The morning light is soft and warm."
-          ffmpeg -loglevel error -i /tmp/say.wav -ar 16000 -ac 1 -f f32le /tmp/say.f32
-          (cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null && npx playwright install --with-deps chromium >/dev/null)
-          node .github/mem/run.cjs
+          ffmpeg -loglevel error -f lavfi -i color=c=0x335577:s=640x360:r=25 -i /tmp/say.wav -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac /tmp/speech.mp4
+          cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null
+          curl -fsS https://huggingface.co/api/models/Xenova/whisper-small.en/tree/main/onnx > /tmp/hf-small.json
+
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Run the app on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 6000M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb install "$RUNNER_TEMP/old.apk"
+            adb push /tmp/speech.mp4 /sdcard/Download/speech.mp4
+            adb shell content call --uri content://media/external_primary/file --method scan_volume --arg external_primary || true
+            NEW_APK="$RUNNER_TEMP/new.apk" timeout 1500 node "$GITHUB_WORKSPACE/.github/smoke/run.cjs"
+
       - name: Keep the results
         if: always()
         run: |

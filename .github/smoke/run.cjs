@@ -159,11 +159,16 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     await page.click(".top .ttl"); await sleep(800);
     await page.click('.sheet .item:has-text("ویرایش")'); await sleep(1000);
     await page.click('.sheet .item:has-text("تشخیص دوباره")'); await sleep(1500);
-    await page.click('.sheet [data-model="Xenova/whisper-small.en"]');
+    const picked = () => page.locator('.sheet [aria-checked="true"][data-model]').getAttribute("data-model");
+    ok("little memory: the large model is not picked by itself", (await picked()) === "Xenova/whisper-base.en", { picked: await picked(), memory: await page.evaluate(() => navigator.deviceMemory) });
+    await page.click('.sheet [data-model="Xenova/whisper-small.en"]'); await sleep(500);
+    ok("little memory: choosing the large model warns", (await page.locator(".sheet .models [role=alert]").count()) === 1);
+    await shot("08a-warning");
+    await page.click('.sheet [data-model="Xenova/whisper-base.en"]');
     await page.click(".sheet .start");
     const got = await until(async () => (await page.locator(".sheet .two .black, .sheet mark, .sheet .hint").allInnerTexts()).join(" ").match(/متن نو/) !== null, 300000);
     await shot("08-one-sentence");
-    ok("one sentence recognised again, offline, with the resumed large model", got, (await page.locator(".sheet").innerText().catch(() => "")).slice(0, 300));
+    ok("one sentence recognised again, offline, with the downloaded model", got, (await page.locator(".sheet").innerText().catch(() => "")).slice(0, 300));
     await page.goBack(); await sleep(800);
   });
 
@@ -171,6 +176,7 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     await page.click(".top .ttl"); await sleep(800);
     await page.click('.sheet .item:has-text("تشخیص دوباره")'); await sleep(2000);
     await shot("09-again");
+    ok("again: little memory keeps the smaller model", (await page.locator('.sheet [aria-checked="true"][data-model]').getAttribute("data-model")) === "Xenova/whisper-base.en");
     await page.click(".sheet .start");
     const got = await until(async () => (await page.locator(".status .black").count()) === 1 && /river/i.test(await feed()), 400000);
     await shot("10-again-done");
