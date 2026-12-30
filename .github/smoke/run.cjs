@@ -59,7 +59,7 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
   const ACC = "تشخیص صدا: دقیق", BEST = "تشخیص صدا: خیلی دقیق";
   const native = () => page.evaluate(() => window.Capacitor.Plugins.LinguaNative.modelFiles()).then((r) => r.files);
   const cacheUrls = () => page.evaluate(async () => { const out = []; for (const c of ["transformers-cache", "linguatube-parts-v1"]) for (const k of await (await caches.open(c)).keys()) out.push(decodeURIComponent(k.url)); return out; });
-  const onDisk = (f) => Number((adb(`shell run-as ${PKG} stat -c %s no_backup/models/${f}`).match(/^\d+/) || [0])[0]);
+  const onDisk = (f) => Number((adb(`shell run-as ${PKG} stat -c %s files/models/${f}`).match(/^\d+/) || [0])[0]);
   const complete = (files, m) => ["config.json", "generation_config.json", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json", "onnx/encoder_model_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx"].every((f) => files.some((x) => x.name === `${m}/${f}`));
   const airplane = async (on) => { adb(`shell cmd connectivity airplane-mode ${on ? "enable" : "disable"}`); await sleep(on ? 3000 : 9000); };
 
@@ -125,7 +125,7 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     ok("internet back: finishes by itself", done, await rowText(BEST));
     const want = JSON.parse(fs.readFileSync("/tmp/hf-small.json", "utf8"));
     for (const f of ["encoder_model_quantized.onnx", "decoder_model_merged_quantized.onnx"]) {
-      const sha = adb(`shell run-as ${PKG} sha256sum no_backup/models/${F}/${f}`).split(/\s+/)[0];
+      const sha = adb(`shell run-as ${PKG} sha256sum files/models/${F}/${f}`).split(/\s+/)[0];
       ok(`resumed file is byte-for-byte right: ${f}`, sha === want.find((x) => x.path === `onnx/${f}`).lfs.oid, sha.slice(0, 16));
     }
   });
