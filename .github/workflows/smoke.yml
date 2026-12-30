@@ -39,7 +39,7 @@ jobs:
             npm install --no-audit --no-fund >/dev/null
             VITE_ANDROID=1 VITE_BUILD="$2" VITE_UPDATE_URL=http://10.0.2.2:8080/update.json npm run build >/dev/null
             mkdir -p dist/models/Xenova && cp -r /tmp/tiny dist/models/Xenova/whisper-tiny.en
-            sed -i 's|<application|<application android:usesCleartextTraffic="true"|' android/app/src/main/AndroidManifest.xml
+            grep -q usesCleartextTraffic android/app/src/main/AndroidManifest.xml || sed -i 's|<application|<application android:usesCleartextTraffic="true"|' android/app/src/main/AndroidManifest.xml
             npx cap sync android >/dev/null
             cd android && chmod +x gradlew
             if ! ./gradlew --no-daemon assembleDebug > build.log 2>&1; then
