@@ -429,6 +429,7 @@ async function runJob(id: string) {
   } catch (err) {
     if (!alive()) return;
     const m = err instanceof Error ? err.message : String(err);
+    console.warn("subtitles failed:", m);
     const code = classify(m);
     patch(id, { status: "error", phase: "error", error: code, detail: code === m ? null : m.slice(0, 200), engine: false, etaSeconds: null });
     if (code === "model" || code === "memory" || code === "net") killWorker();
