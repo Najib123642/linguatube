@@ -26,7 +26,7 @@ import java.util.zip.ZipInputStream;
  */
 final class Updates {
 
-    static final int NATIVE_LEVEL = 1; // the same number as NATIVE_LEVEL in src/app.ts
+    static final int NATIVE_LEVEL = 2; // the same number as NATIVE_LEVEL in src/app.ts
 
     private static final String PREFS = "LinguaUpdate";
     private static final String TRIAL = "trial";

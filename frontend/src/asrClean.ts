@@ -70,3 +70,27 @@ export function cleanItems(items: TranscriptItem[], audio: Float32Array, offset:
   }
   return out;
 }
+
+/** Long sentences cut into short lines (at a comma or full stop when there is one), each with its share of the time. */
+export function splitShort(items: TranscriptItem[], max = 7): TranscriptItem[] {
+  return items.flatMap((item) => {
+    const words = item.text.split(/\s+/).filter(Boolean);
+    if (words.length <= max + 2) return [item];
+    const parts: string[] = [];
+    for (let i = 0; i < words.length; ) {
+      let end = Math.min(words.length, i + max);
+      if (words.length - end < 3) end = words.length;
+      else for (let j = end; j > i + 2; j--) if (/[.,;:?!،؛؟]$/.test(words[j - 1])) { end = j; break; }
+      parts.push(words.slice(i, end).join(" "));
+      i = end;
+    }
+    const all = parts.reduce((n, p) => n + p.length, 0);
+    let at = item.start;
+    return parts.map((text) => {
+      const duration = (item.duration * text.length) / all;
+      const line = { ...item, text, start: at, duration };
+      at += duration;
+      return line;
+    });
+  });
+}
