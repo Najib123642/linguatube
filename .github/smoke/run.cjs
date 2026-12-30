@@ -52,92 +52,130 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
   const body = () => page.locator("body").innerText().catch(() => "");
   const card = () => page.locator(".card", { has: page.locator("h4", { hasText: "نسخهٔ اپ" }) });
   const settings = async () => { await page.click(".nav button >> nth=3"); await sleep(1500); };
-  const version = async () => ((await card().locator("h4").innerText({ timeout: 5000 }).catch(() => "")).match(/1\.0\.\d+/) || [""])[0];
   const relaunch = async () => { adb(`shell am force-stop ${PKG}`); await sleep(2000); page = await launch(); };
-  const until = async (fn, ms) => { const t0 = Date.now(); do { if (await fn().catch(() => false)) return true; await sleep(1500); } while (Date.now() - t0 < ms); return false; };
+  const until = async (fn, ms) => { const t0 = Date.now(); do { if (await fn().catch(() => false)) return true; await sleep(1000); } while (Date.now() - t0 < ms); return false; };
+  const row = (label) => page.locator(".row.pack", { has: page.locator("b", { hasText: label }) }).first();
+  const rowText = (label) => row(label).innerText({ timeout: 5000 }).catch((e) => "? " + e.message.slice(0, 80));
+  const ACC = "تشخیص صدا: دقیق", BEST = "تشخیص صدا: خیلی دقیق";
+  const native = () => page.evaluate(() => window.Capacitor.Plugins.LinguaNative.modelFiles()).then((r) => r.files);
+  const cacheUrls = () => page.evaluate(async () => { const out = []; for (const c of ["transformers-cache", "linguatube-parts-v1"]) for (const k of await (await caches.open(c)).keys()) out.push(decodeURIComponent(k.url)); return out; });
+  const onDisk = (f) => Number((adb(`shell run-as ${PKG} stat -c %s no_backup/models/${f}`).match(/^\d+/) || [0])[0]);
+  const complete = (files, m) => ["config.json", "generation_config.json", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json", "onnx/encoder_model_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx"].every((f) => files.some((x) => x.name === `${m}/${f}`));
+  const airplane = async (on) => { adb(`shell cmd connectivity airplane-mode ${on ? "enable" : "disable"}`); await sleep(on ? 3000 : 9000); };
 
-  await step("banner", async () => {
+  await step("old-app", async () => {
     page = await launch();
-    await page.evaluate(() => localStorage.setItem("linguatube_visited", "1"));
-    await page.reload(); await sleep(6000);
-    await shot("01-home");
-    ok("home shows that a new version is ready", /نسخهٔ جدید آماده است/.test(await page.locator(".install-banner").innerText({ timeout: 15000 })));
+    await page.evaluate(() => { localStorage.setItem("linguatube_visited", "1"); localStorage.setItem("smoke_sentinel", "kept"); });
+    await page.reload(); await sleep(5000);
     await settings();
-    ok("app is version 100 before the update", (await version()) === "1.0.100", await version());
-    await shot("02-available");
+    await row(ACC).locator("button.black").click();
+    const got = await until(async () => /دانلود شده/.test(await rowText(ACC)), 400000);
+    await shot("01-old-downloaded");
+    ok("OLD app: a model is downloaded", got, await rowText(ACC));
+    const card = page.locator(".card", { has: page.locator("h4", { hasText: "نسخهٔ اپ" }) });
+    const full = await until(async () => (await card.locator("button", { hasText: "دانلود اپ جدید" }).count()) === 1, 40000);
+    ok("OLD app: says the whole new app is needed", full, await card.innerText().catch(() => ""));
   });
 
-  await step("update", async () => {
-    await card().locator("button", { hasText: /^آپدیت$/ }).click();
-    const back = await until(async () => { if (!(await page.locator(".nav").count())) return false; await settings(); return (await version()) === "1.0.101"; }, 120000);
-    await shot("03-updated");
-    ok("small update installs and the app restarts as 101", back, await version());
-    const files = await page.evaluate(async () => Promise.all(["/models/Xenova/whisper-tiny.en/config.json", "/models/Xenova/whisper-tiny.en/onnx/encoder_model_quantized.onnx"].map(async (u) => { const r = await fetch(u); return [r.status, (await r.arrayBuffer()).byteLength]; })));
-    ok("the speech model is there after the update", files.every(([s, n]) => s === 200 && n > 100), files);
-    await relaunch(); await settings(); await sleep(4000);
-    ok("still 101 after closing the app", (await version()) === "1.0.101", await version());
-    ok("and it says this is the newest", /آخرین نسخه را دارید/.test(await card().innerText()));
+  await step("upgrade", async () => {
+    adb(`shell am force-stop ${PKG}`);
+    const out = adb(`install -r "${process.env.NEW_APK}"`);
+    ok("new APK installs over the old one", /Success/.test(out), out.trim().slice(-200));
+    page = await launch();
+    ok("app data kept", (await page.evaluate(() => localStorage.getItem("smoke_sentinel"))) === "kept");
+    const moved = await until(async () => complete(await native(), "Xenova/whisper-base.en"), 240000);
+    ok("downloaded model moved into the app's own folder", moved, (await native()).map((f) => `${f.name}:${f.size}`));
+    await settings(); await sleep(3000);
+    ok("and it still shows as downloaded", /دانلود شده/.test(await rowText(ACC)), await rowText(ACC));
+    await relaunch(); await sleep(8000);
+    ok("next start: the old cache copy is gone", !(await cacheUrls()).some((u) => u.includes("/whisper-base.en/")), (await cacheUrls()).slice(0, 5));
+    await page.evaluate(async () => { for (const k of await caches.keys()) await caches.delete(k); });
+    await relaunch(); await settings(); await sleep(3000);
+    await shot("02-after-cache-wipe");
+    ok("web cache wiped (what Android does when low on space): model still there", /دانلود شده/.test(await rowText(ACC)), await rowText(ACC));
   });
 
-  await step("offline-subtitles", async () => {
-    await page.click(".nav button >> nth=0"); await sleep(800);
-    adb("shell cmd connectivity airplane-mode enable"); await sleep(3000);
+  const F = "Xenova/whisper-small.en/onnx";
+  const bytes = () => onDisk(`${F}/encoder_model_quantized.onnx.part`) || onDisk(`${F}/encoder_model_quantized.onnx`);
+  const decoded = () => onDisk(`${F}/decoder_model_merged_quantized.onnx.part`) || onDisk(`${F}/decoder_model_merged_quantized.onnx`);
+  await step("resume", async () => {
+    adb("emu network speed 24000:24000"); await sleep(2000);
+    await row(BEST).locator("button.black").click();
+    const started = await until(async () => bytes() > 8 * 1048576, 240000);
+    ok("large model download started", started, { encoder: bytes(), text: await rowText(BEST) });
+    adb(`shell am force-stop ${PKG}`); await sleep(2000);
+    const kept = bytes(), keptDec = decoded();
+    page = await launch(); await settings(); await sleep(4000);
+    await shot("03-after-kill");
+    ok("app closed mid-download: the part is kept and shown", kept > 8 * 1048576 && /ادامه/.test(await rowText(BEST)), { kept, keptDec, text: await rowText(BEST) });
+    await page.evaluate(() => { window.__p = []; window.Capacitor.Plugins.LinguaNative.addListener("modelProgress", (e) => window.__p.push([e.name.split("/").pop(), e.done, e.total])); });
+    await row(BEST).locator("button.black").click();
+    await until(async () => (await page.evaluate(() => window.__p.length)) > 2, 90000);
+    const first = await page.evaluate(() => window.__p[0]);
+    const had = first[0].startsWith("encoder") ? kept : keptDec;
+    ok("it carries on from where it stopped, not from zero", first[1] >= had && had > 0, { first, had });
+    await airplane(true);
+    const a = bytes() + decoded(); await sleep(20000); const b = bytes() + decoded();
+    await shot("04-offline");
+    ok("internet off: nothing is lost", b >= a && a > kept, { a, b, text: await rowText(BEST) });
+    await airplane(false);
+    adb("emu network speed full");
+    const done = await until(async () => /دانلود شده/.test(await rowText(BEST)), 500000);
+    await shot("05-finished");
+    ok("internet back: finishes by itself", done, await rowText(BEST));
+    const want = JSON.parse(fs.readFileSync("/tmp/hf-small.json", "utf8"));
+    for (const f of ["encoder_model_quantized.onnx", "decoder_model_merged_quantized.onnx"]) {
+      const sha = adb(`shell run-as ${PKG} sha256sum no_backup/models/${F}/${f}`).split(/\s+/)[0];
+      ok(`resumed file is byte-for-byte right: ${f}`, sha === want.find((x) => x.path === `onnx/${f}`).lfs.oid, sha.slice(0, 16));
+    }
+  });
+
+  const pickSpeech = async () => {
     await page.click(".black.wide >> text=ویدیو"); await sleep(5000);
     if (!(await tapUi(/^speech\.mp4$/, 4000))) {
       await tapUi(/^Show roots$/); await sleep(1500); await tapUi(/^Downloads?$/); await sleep(2500);
       await tapUi(/^speech\.mp4$/);
     }
     await sleep(6000);
+  };
+  const feed = () => page.locator(".feed").innerText().catch(() => "");
+
+  await step("offline-extract", async () => {
+    await page.click(".nav button >> nth=0"); await sleep(800);
+    await airplane(true);
+    await pickSpeech();
+    await page.locator(".none .black").first().click(); await sleep(3000);
+    await shot("06-sheet");
+    ok("extracting first shows the choices", (await page.locator(".sheet.make [data-model]").count()) === 5, await page.locator(".sheet").innerText().catch(() => ""));
+    await page.click('.sheet [data-model="Xenova/whisper-base.en"]');
     const t0 = Date.now();
-    await page.locator(".black.wide").first().click();
-    await until(async () => /river/i.test(await body()), 240000);
-    await sleep(3000);
-    await shot("04-subtitles");
-    ok("updated app still makes subtitles offline", /river/i.test(await body()), { seconds: Math.round((Date.now() - t0) / 1000) });
-    adb("shell cmd connectivity airplane-mode disable"); await sleep(8000);
+    await page.click(".sheet .start");
+    const got = await until(async () => /river/i.test(await feed()), 300000);
+    await sleep(3000); await shot("07-subtitles");
+    ok("offline text with a model the app keeps itself", got, { seconds: Math.round((Date.now() - t0) / 1000), text: (await feed()).slice(0, 200) });
   });
 
-  await step("damaged", async () => {
-    serve(105); await relaunch(); await settings(); await sleep(3000);
-    await card().locator("button", { hasText: /^آپدیت$/ }).click();
-    const said = await until(async () => /آپدیت تمام نشد/.test(await card().innerText()), 60000);
-    ok("a damaged download is refused and the version stays", said && (await version()) === "1.0.101", await card().innerText());
+  await step("one-sentence", async () => {
+    await page.click(".top .ttl"); await sleep(800);
+    await page.click('.sheet .item:has-text("ویرایش")'); await sleep(1000);
+    await page.click('.sheet .item:has-text("تشخیص دوباره")'); await sleep(1500);
+    await page.click('.sheet [data-model="Xenova/whisper-small.en"]');
+    await page.click(".sheet .start");
+    const got = await until(async () => (await page.locator(".sheet .two .black, .sheet mark, .sheet .hint").allInnerTexts()).join(" ").match(/متن نو/) !== null, 300000);
+    await shot("08-one-sentence");
+    ok("one sentence recognised again, offline, with the resumed large model", got, (await page.locator(".sheet").innerText().catch(() => "")).slice(0, 300));
+    await page.goBack(); await sleep(800);
   });
 
-  await step("missing-big-file", async () => {
-    serve(104); await relaunch(); await settings(); await sleep(3000);
-    await card().locator("button", { hasText: /^آپدیت$/ }).click();
-    const said = await until(async () => (await card().locator("button", { hasText: "دانلود اپ جدید" }).count()) === 1, 90000);
-    await shot("05-needs-apk");
-    ok("an update needing new big files asks for the whole app", said, await card().innerText());
-  });
-
-  await step("broken", async () => {
-    serve(102); await relaunch(); await settings(); await sleep(3000);
-    await card().locator("button", { hasText: /^آپدیت$/ }).click();
-    const broke = await until(async () => /broken/.test(await body()), 90000);
-    await shot("06-broken");
-    const t0 = Date.now();
-    const back = await until(async () => { if (!(await page.locator(".nav").count())) return false; await settings(); return (await version()) === "1.0.101"; }, 120000);
-    await shot("07-rolled-back");
-    ok("a broken update is dropped by itself, back to 101", broke && back, { broke, seconds: Math.round((Date.now() - t0) / 1000), now: await version() });
-  });
-
-  await step("broken-then-closed", async () => {
-    serve(106); await relaunch(); await settings(); await sleep(3000);
-    await card().locator("button", { hasText: /^آپدیت$/ }).click();
-    const broke = await until(async () => /broken/.test(await body()), 90000);
-    await relaunch(); const second = /broken/.test(await body());
-    await relaunch(); await settings();
-    await shot("08-after-restarts");
-    ok("closed while broken: the second start is back to 101", broke && (await version()) === "1.0.101", { broke, second, now: await version() });
-  });
-
-  await step("new-apk", async () => {
-    serve(103); await relaunch(); await settings(); await sleep(3000);
-    await card().locator("button", { hasText: "دانلود اپ جدید" }).click(); await sleep(7000);
-    await shot("09-browser");
-    ok("a Java change opens the download in the phone's browser", !front().includes(PKG), front());
+  await step("whole-again", async () => {
+    await page.click(".top .ttl"); await sleep(800);
+    await page.click('.sheet .item:has-text("تشخیص دوباره")'); await sleep(2000);
+    await shot("09-again");
+    await page.click(".sheet .start");
+    const got = await until(async () => (await page.locator(".status .black").count()) === 1 && /river/i.test(await feed()), 400000);
+    await shot("10-again-done");
+    ok("whole text recognised again, with the comparison offered", got, (await page.locator(".status").innerText().catch(() => "")));
+    await airplane(false);
   });
 
   say("--- console errors/warnings ---");

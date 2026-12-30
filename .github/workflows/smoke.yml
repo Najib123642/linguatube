@@ -11,11 +11,13 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          path: old
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -24,77 +26,44 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Build the web part for the app
-        run: |
-          npm install --no-audit --no-fund
-          VITE_ANDROID=1 VITE_BUILD=100 VITE_UPDATE_URL=http://10.0.2.2:8080/update.json npm run build
-          # test only: the fake update server is plain http
-          sed -i 's|<application|<application android:usesCleartextTraffic="true"|' android/app/src/main/AndroidManifest.xml
-
-      - name: Pack the small English speech model into the app
+      - name: Build the app people have now (main) and the new one
         run: |
           base=https://huggingface.co/Xenova/whisper-tiny.en/resolve/main
-          dir=dist/models/Xenova/whisper-tiny.en
-          mkdir -p "$dir/onnx"
+          mkdir -p /tmp/tiny/onnx
           for f in config.json generation_config.json preprocessor_config.json tokenizer.json tokenizer_config.json \
                    onnx/encoder_model_quantized.onnx onnx/decoder_model_merged_quantized.onnx; do
-            curl -fsSL --retry 5 --retry-all-errors -o "$dir/$f" "$base/$f"
+            curl -fsSL --retry 5 --retry-all-errors -o "/tmp/tiny/$f" "$base/$f"
           done
-          du -sh dist/models dist
-
-      - name: Build the APK
-        run: |
-          npx cap sync android
-          kind=debug
-          cd android
-          chmod +x gradlew
-          if ! ./gradlew --no-daemon "assemble${kind^}" > build.log 2>&1; then
-            tail -n 80 build.log
-            echo "::error::$(grep -E -A6 '(error:|What went wrong)' build.log | head -n 40 | sed ':a;N;$!ba;s/\n/%0A/g')"
-            exit 1
-          fi
-          cp "app/build/outputs/apk/$kind/app-$kind.apk" "$RUNNER_TEMP/LinguaTube.apk"
-          echo "KIND=$kind" >> "$GITHUB_ENV"
-          ls -lh "$RUNNER_TEMP/LinguaTube.apk"
-
-      - name: Fake newer versions for the update test
-        run: |
-          cp -r dist/models /tmp/models
-          VITE_ANDROID=1 VITE_BUILD=101 VITE_UPDATE_URL=http://10.0.2.2:8080/update.json npm run build
-          cp -r /tmp/models dist/models
-          mkdir -p /tmp/upd
-          # pack <folder> <zip name>: the same commands as android.yml
-          pack() {
-            ( cd "$1"
-              { find models -type f; find . -type f -name '*.wasm' | sed 's|^\./||'; } | sort -u > update-keep.txt
-              zip -q -r "/tmp/upd/$2.zip" . -x 'models/*' -x '*.wasm' )
+          build() { # build <frontend folder> <number> <apk>
+            cd "$1"
+            npm install --no-audit --no-fund >/dev/null
+            VITE_ANDROID=1 VITE_BUILD="$2" VITE_UPDATE_URL=http://10.0.2.2:8080/update.json npm run build >/dev/null
+            mkdir -p dist/models/Xenova && cp -r /tmp/tiny dist/models/Xenova/whisper-tiny.en
+            sed -i 's|<application|<application android:usesCleartextTraffic="true"|' android/app/src/main/AndroidManifest.xml
+            npx cap sync android >/dev/null
+            cd android && chmod +x gradlew
+            if ! ./gradlew --no-daemon assembleDebug > build.log 2>&1; then
+              tail -n 80 build.log
+              echo "::error::$(grep -E -A6 '(error:|What went wrong)' build.log | head -n 40 | sed ':a;N;$!ba;s/\n/%0A/g')"
+              exit 1
+            fi
+            cp app/build/outputs/apk/debug/app-debug.apk "$3"
+            cd "$GITHUB_WORKSPACE"
           }
-          json() { # json <version> <native> <zip> [sha]
-            printf '{"version":%s,"native":%s,"size":%s,"sha256":"%s","url":"http://10.0.2.2:8080/%s.zip"}\n' \
-              "$1" "$2" "$(stat -c %s /tmp/upd/$3.zip)" "${4:-$(sha256sum /tmp/upd/$3.zip | cut -d' ' -f1)}" "$3" > /tmp/upd/$1.json
-          }
-          pack dist good
-          cp -r dist /tmp/broken && echo '<!doctype html><body>broken</body>' > /tmp/broken/index.html
-          pack /tmp/broken broken
-          cp -r /tmp/upd/good.zip /tmp/upd/missing.zip
-          mkdir /tmp/miss && ( cd /tmp/miss && unzip -q /tmp/upd/good.zip update-keep.txt && echo models/not-in-the-apk.bin >> update-keep.txt && zip -q /tmp/upd/missing.zip update-keep.txt )
-          json 101 1 good
-          json 102 1 broken
-          json 103 2 good
-          json 104 1 missing
-          json 105 1 good 0000
-          json 106 1 broken
-          ls -l /tmp/upd
-          cp /tmp/upd/101.json /tmp/upd/update.json
-          cd /tmp/upd && nohup python3 -m http.server 8080 > /tmp/http.log 2>&1 &
+          build old/frontend 100 "$RUNNER_TEMP/old.apk"
+          build frontend 101 "$RUNNER_TEMP/new.apk"
+          ls -lh "$RUNNER_TEMP"/*.apk
 
-      - name: A short spoken video
+      - name: Fake update server, test video, tools
         run: |
+          mkdir -p /tmp/upd /tmp/smoke-out /tmp/pw
+          echo '{"version":101,"native":2,"size":1000000,"sha256":"00","url":"http://10.0.2.2:8080/update.zip"}' > /tmp/upd/update.json
+          (cd /tmp/upd && nohup python3 -m http.server 8080 > /tmp/http.log 2>&1 &)
           sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          mkdir -p /tmp/smoke-out /tmp/pw
           espeak-ng -v en-us -s 140 -w /tmp/say.wav "A little river runs between the hills. The morning light is soft and warm."
           ffmpeg -loglevel error -f lavfi -i color=c=0x335577:s=640x360:r=25 -i /tmp/say.wav -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac /tmp/speech.mp4
           cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null
+          curl -fsS https://huggingface.co/api/models/Xenova/whisper-small.en/tree/main/onnx > /tmp/hf-small.json
 
       - name: Allow hardware acceleration
         run: |
@@ -109,12 +78,13 @@ jobs:
           arch: x86_64
           profile: pixel_6
           ram-size: 4096M
+          disk-size: 6000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
-            adb install "$RUNNER_TEMP/LinguaTube.apk"
+            adb install "$RUNNER_TEMP/old.apk"
             adb push /tmp/speech.mp4 /sdcard/Download/speech.mp4
             adb shell content call --uri content://media/external_primary/file --method scan_volume --arg external_primary || true
-            timeout 900 node "$GITHUB_WORKSPACE/.github/smoke/run.cjs"
+            NEW_APK="$RUNNER_TEMP/new.apk" timeout 1500 node "$GITHUB_WORKSPACE/.github/smoke/run.cjs"
 
       - name: Keep the results
         if: always()
