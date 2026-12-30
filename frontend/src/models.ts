@@ -27,6 +27,18 @@ export const MODEL_MB: Record<string, number> = {
 
 export const isMultilingual = (model: string) => !model.endsWith(".en");
 
+/** The 250 MB models need about 3.5 GB of memory while working: more than a small phone gives an app. */
+export const isHeavy = (model: string) => MODEL_MB[model] >= 200;
+export function lowMemory(): boolean {
+  const gb = (navigator as { deviceMemory?: number }).deviceMemory;
+  if (gb !== undefined) return gb <= 4;
+  try {
+    return window.matchMedia("(pointer: coarse)").matches; // iPhone does not say, and its limit is tight
+  } catch {
+    return false;
+  }
+}
+
 export const modelFor = (lang: string, quality: Quality, multi: MultiQuality) =>
   lang === "en" ? MODELS[quality] : MULTI_MODELS[multi];
 

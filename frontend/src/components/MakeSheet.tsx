@@ -4,7 +4,7 @@ import type { TranscriptItem } from "../types";
 import { TRANSLATION_LANGS } from "../types";
 import { probeAudioTracks, type AudioTrackInfo } from "../audio/ffmpegExtract";
 import { SPEECH_LANGS, langName, langOfTag, trackForLang } from "../languages";
-import { MODELS, MODEL_MB, MULTI_MODELS, modelFor } from "../models";
+import { MODELS, MODEL_MB, MULTI_MODELS, isHeavy, lowMemory, modelFor } from "../models";
 import { useDownloads } from "../downloads";
 import type { Settings } from "../storage";
 import { hearClip, plainWords, type Change } from "../redo";
@@ -59,16 +59,18 @@ function ModelList({ lang, value, onChange }: { lang: string; value: string; onC
         </>
       )}
       {Object.values(MULTI_MODELS).map(row)}
+      {isHeavy(value) && lowMemory() && <p className="hint bad" role="alert">{t.modelHeavy}</p>}
     </div>
   );
 }
 
-/** For another try: a stronger model than the one used (one already on the phone if there is one). */
+/** For another try: a stronger model than the one used (one already on the phone if there is one).
+ *  On a phone with little memory the large ones are not chosen for the person. */
 function stronger(lang: string, used: string, done: Set<string>): string {
   const ladder = lang === "en" ? [MODELS.fast, MODELS.accurate, MODELS.best] : Object.values(MULTI_MODELS);
   const at = ladder.indexOf(used);
   if (at < 0) return used; // a choice from the other group: leave it
-  const above = ladder.slice(at + 1);
+  const above = ladder.slice(at + 1).filter((m) => !(isHeavy(m) && lowMemory()));
   const here = [...above].reverse().find((m) => done.has(m));
   if (here) return here;
   return above.length && navigator.onLine ? above[0] : used;

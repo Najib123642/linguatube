@@ -227,6 +227,7 @@ const en = {
   makeGo: "Make the text",
   modelLab: "Speech model",
   modelEn: "English only",
+  modelHeavy: "This large model needs a lot of memory. On this phone the app may close; a smaller one is safer.",
   modelMulti: "All languages",
   modelReady: "ready",
   modelGet: "will download",
