@@ -250,6 +250,11 @@ export async function deleteEverywhere(id: string): Promise<LibraryEntry[]> {
     /* ignore */
   }
   clearVideoExtras(id);
+  try {
+    localStorage.removeItem(`linguatube_prev_${id}`);
+  } catch {
+    /* ignore */
+  }
   const list = loadLibrary().filter((e) => e.id !== id);
   save(list);
   return list;

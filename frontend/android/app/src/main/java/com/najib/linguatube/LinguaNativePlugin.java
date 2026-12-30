@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.util.Base64;
 import android.view.WindowManager;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
@@ -20,6 +21,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** The few things the web page cannot do by itself inside the app (see src/native.ts). */
 @CapacitorPlugin(name = "LinguaNative")
@@ -184,6 +186,85 @@ public class LinguaNativePlugin extends Plugin {
         call.resolve();
     }
 
+    /* ── speech models (see Models.java) ── */
+
+    private final ConcurrentHashMap<String, AtomicBoolean> fetching = new ConcurrentHashMap<>();
+
+    @PluginMethod
+    public void modelFiles(PluginCall call) {
+        JSArray files = new JSArray();
+        File root = Models.root(getContext());
+        list(root, root, files);
+        call.resolve(new JSObject().put("root", root.getAbsolutePath()).put("files", files));
+    }
+
+    private static void list(File root, File dir, JSArray out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f.isDirectory()) list(root, f, out);
+            else {
+                String name = f.getPath().substring(root.getPath().length() + 1);
+                out.put(new JSObject().put("name", name).put("size", f.length()));
+            }
+        }
+    }
+
+    @PluginMethod
+    public void modelFetch(PluginCall call) {
+        String url = call.getString("url", "");
+        String name = call.getString("name", "");
+        AtomicBoolean stop = new AtomicBoolean();
+        if (!url.startsWith("https://") || name.isEmpty() || fetching.putIfAbsent(name, stop) != null) {
+            call.reject("busy", "busy");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                Models.fetch(getContext(), url, name, stop, (done, total) ->
+                    notifyListeners("modelProgress", new JSObject().put("name", name).put("done", done).put("total", total)));
+                call.resolve();
+            } catch (Models.Cancelled e) {
+                call.reject("cancelled", "cancelled");
+            } catch (Models.NoSpace e) {
+                call.reject("no space", "space");
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()), "net");
+            } finally {
+                fetching.remove(name, stop);
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void modelCancel(PluginCall call) {
+        AtomicBoolean stop = fetching.get(call.getString("name", ""));
+        if (stop != null) stop.set(true);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void modelWrite(PluginCall call) {
+        try {
+            byte[] data = Base64.decode(call.getString("data", ""), Base64.DEFAULT);
+            Models.write(getContext(), call.getString("name", ""), data, call.getData().optLong("offset", 0), call.getData().optLong("total", -1));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+        }
+    }
+
+    @PluginMethod
+    public void modelDelete(PluginCall call) {
+        try {
+            String model = call.getString("model", "");
+            if (!model.isEmpty()) Models.delete(getContext(), model);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+        }
+    }
+
     /* ── small updates (see Updates.java) ── */
 
     private volatile boolean installing;
@@ -231,6 +312,7 @@ public class LinguaNativePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        for (AtomicBoolean stop : fetching.values()) stop.set(true);
         if (tts != null) tts.shutdown();
         tts = null;
         ttsReady = false;

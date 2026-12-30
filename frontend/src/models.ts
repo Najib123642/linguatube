@@ -34,6 +34,52 @@ export const modelFor = (lang: string, quality: Quality, multi: MultiQuality) =>
 const CACHE = "transformers-cache";
 const PARTS = ["encoder_model_quantized.onnx", "decoder_model_merged_quantized.onnx"];
 
+/** Every file the speech library needs for one of these models. */
+export const MODEL_FILES = [
+  "config.json",
+  "generation_config.json",
+  "preprocessor_config.json",
+  "tokenizer.json",
+  "tokenizer_config.json",
+  "onnx/encoder_model_quantized.onnx",
+  "onnx/decoder_model_merged_quantized.onnx",
+];
+export const modelUrl = (model: string, file: string) => `https://huggingface.co/${model}/resolve/main/${file}`;
+
+/** Android app: model files in the app's own folder, "<model>/<file>" -> where the page can read it. */
+export type StoredFiles = Record<string, { url: string; size: number }>;
+let stored: StoredFiles = {};
+export const useStoredFiles = (files: StoredFiles) => {
+  stored = files;
+};
+export const isStored = (model: string) => MODEL_FILES.every((f) => stored[`${model}/${f}`]);
+
+const storedFor = (key: string) => {
+  const m = key.match(/huggingface\.co\/(.+?)\/resolve\/[^/]+\/([^?]+)/);
+  return m ? stored[`${m[1]}/${m[2]}`] : undefined;
+};
+
+/** Reads the file only when the library actually asks for its content. */
+function lazyFile(url: string, size: number, type: string): Response {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(out) {
+        if (!reader) {
+          const got = await fetch(url);
+          if (!got.ok || !got.body) throw new TypeError("network error");
+          reader = got.body.getReader();
+        }
+        const { done, value } = await reader.read();
+        if (done) out.close();
+        else out.enqueue(value);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(body, { headers: { "content-type": type, "content-length": String(size) } });
+}
+
 export async function downloadedModels(): Promise<Set<string>> {
   const inside = APP ? [BUNDLED_MODEL] : [];
   try {
@@ -116,7 +162,7 @@ async function savedParts(cache: Cache, url: string): Promise<Part[]> {
 }
 
 /** Wait a little before trying again; with no internet at all, wait for it to come back. */
-function pause(fails: number): Promise<void> {
+export function pause(fails: number): Promise<void> {
   return new Promise((done) => {
     if (navigator.onLine) {
       setTimeout(done, Math.min(1000 * 2 ** (fails - 1), 15_000));
@@ -280,6 +326,8 @@ async function wholeParts(cache: Cache, url: string): Promise<Part[] | null> {
  */
 export const modelStore = {
   async match(key: string): Promise<Response | undefined> {
+    const own = APP ? storedFor(key) : undefined;
+    if (own) return lazyFile(own.url, own.size, key.endsWith(".json") ? "application/json" : "application/octet-stream");
     if (APP && key.includes(`/${BUNDLED_MODEL}/resolve/`)) {
       // ".../resolve/<revision>/<file>": read the copy that came inside the app
       const file = key.split("/resolve/")[1].split("/").slice(1).join("/").split("?")[0];

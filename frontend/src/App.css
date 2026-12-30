@@ -420,3 +420,15 @@
 /* a phone lying on its side, outside full screen: make room for the subtitles */
 @media (orientation:landscape) and (max-height:500px){.ou .top{height:44px}.ou .vcard{max-height:34vh}.ou .scr .feed{padding-bottom:70px}.ou .seek,.ou .aud{display:none}.ou .full .vcard{max-height:none}.ou .full .seek{display:block}.ou .nav{height:calc(48px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom)}.ou .bar{height:48px;bottom:6px}}
 @media (prefers-reduced-motion:reduce){.ou *{animation-duration:.01s!important;transition-duration:.01s!important}}
+
+/* choosing how the text is made */
+.ou .sheet.make{max-height:90%}
+.ou .models{display:flex;flex-direction:column}
+.ou .model{display:flex;flex-direction:column;font-size:14px;line-height:1.4}
+.ou .model small{font-weight:400;font-size:12px;color:var(--sub)}
+.ou .pick{width:100%;min-height:46px;flex:none;padding:0 14px;border:0;border-radius:14px;background:#f1f1f1;color:var(--ink);font:600 15px 'Figtree Variable','Estedad Variable',system-ui,sans-serif}
+.ou .sheet.make .sheet-body>.foot{position:sticky;bottom:0;z-index:1;flex:none;background:#fff;padding:8px 0 4px}
+.ou .sheet .en.old{color:var(--sub)}
+.ou .change{display:block;width:100%;text-align:start;padding:10px 4px;border-bottom:1px solid #f0f0f0}
+.ou .change small{display:block;color:var(--sub);text-align:start}
+.ou .change .was{display:block;color:#999;font-size:14px;text-decoration:line-through}

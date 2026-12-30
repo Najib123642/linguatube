@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 import { deleteModel, downloadedModels, keepStorage, partialModels } from "./models";
 import { APP, holdScreenInApp } from "./native";
+import { appModels, deleteAppModel, ensureModel, moveOldModels } from "./modelFiles";
 
 export interface Downloads {
   /** Models already on this device. */
@@ -23,7 +24,13 @@ const set = (p: Partial<Downloads>) => {
 const without = <T,>(o: Record<string, T>, k: string) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k)) as Record<string, T>;
 
 export async function refreshDownloads() {
-  set({ done: await downloadedModels(), partial: await partialModels() });
+  const done = await downloadedModels();
+  const partial = await partialModels();
+  const own = await appModels();
+  own.done.forEach((m) => done.add(m));
+  Object.assign(partial, own.partial);
+  done.forEach((m) => delete partial[m]);
+  set({ done, partial });
 }
 
 export function useDownloads(): Downloads {
@@ -39,6 +46,10 @@ export function useDownloads(): Downloads {
 /** Download a model ahead of time (from Settings), without transcribing anything. */
 function downloadModel(model: string, onProgress: (percent: number) => void): { done: Promise<void>; cancel: () => void } {
   void keepStorage();
+  if (APP) {
+    const stop = new AbortController();
+    return { done: ensureModel(model, onProgress, stop.signal), cancel: () => stop.abort() };
+  }
   const worker = new Worker(new URL("./whisper.worker.ts", import.meta.url), { type: "module" });
   let fail: (e: Error) => void = () => {};
   const done = new Promise<void>((resolve, reject) => {
@@ -94,7 +105,7 @@ export async function startDownload(model: string) {
   try {
     await downloadModel(model, (p) => set({ busy: { ...state.busy, [model]: Math.min(99, Math.round(p)) } })).done;
   } catch (e) {
-    set({ failed: { ...state.failed, [model]: (e as Error).message === "not-saved" ? "space" : "net" } });
+    set({ failed: { ...state.failed, [model]: /not-saved|quota/.test((e as Error).message) ? "space" : "net" } });
   }
   set({ busy: without(state.busy, model) });
   void holdScreen();
@@ -103,7 +114,13 @@ export async function startDownload(model: string) {
 
 export async function removeDownload(model: string) {
   await deleteModel(model);
+  await deleteAppModel(model);
   await refreshDownloads();
 }
 
-void refreshDownloads();
+void refreshDownloads().then(async () => {
+  if (!APP) return;
+  // models an earlier version kept in the web view's cache move into the app's own folder
+  await moveOldModels().catch(() => {});
+  await refreshDownloads();
+});
