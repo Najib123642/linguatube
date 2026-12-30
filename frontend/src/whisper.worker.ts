@@ -28,6 +28,9 @@ function getAsr(model: string): Promise<any> {
   asr = pipeline("automatic-speech-recognition", model, {
     dtype: "q8",
     device: "wasm",
+    ...(import.meta.env.VITE_LEAN === "1"
+      ? { session_options: { enableCpuMemArena: false, enableMemPattern: false, extra: { session: { disable_prepacking: "1" } } } }
+      : {}),
     progress_callback: (p: any) => {
       // one number for all files together, so the bar does not jump back for every file
       if (p?.status === "progress_total" && typeof p.progress === "number") {
