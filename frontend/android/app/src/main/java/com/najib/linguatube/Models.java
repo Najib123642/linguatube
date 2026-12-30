@@ -30,7 +30,8 @@ final class Models {
     }
 
     static File root(Context c) {
-        return new File(c.getNoBackupFilesDir(), "models");
+        // must stay under getFilesDir(): the page may only read from there (Capacitor's file server)
+        return new File(c.getFilesDir(), "models");
     }
 
     /** A file under the models folder; a name that would climb out of it is refused. */
@@ -75,7 +76,7 @@ final class Models {
                     continue;
                 }
                 if (total > 0) write(size, total);
-                if (total > 0 && c.getNoBackupFilesDir().getUsableSpace() < total - have + 30L * 1024 * 1024) throw new NoSpace();
+                if (total > 0 && c.getFilesDir().getUsableSpace() < total - have + 30L * 1024 * 1024) throw new NoSpace();
 
                 long done = have;
                 long told = 0;
