@@ -102,7 +102,10 @@ Measured (headless Chromium, sandbox): ffmpeg.wasm decodes ~100–117× real tim
 - Inside the APK: `whisper-tiny.en` (downloaded from Hugging Face during the build into `dist/models`, served by `modelStore`) and the ONNX engine; default quality "fast". Other models download in the app as on the web.
 - Native (`android/app/src/main/java/com/najib/linguatube/`): `VideoChromeClient` (ACTION_OPEN_DOCUMENT + lasting permission; handle = `{native: uri}`, no copy; reopening needs a tap), `LinguaNativePlugin` (save file, speech, screen on, reopen), API calls go through `CapacitorHttp` to the production site (no CORS needed).
 - Signing: repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` (alias `linguatube`). Without them the build is a throw-away debug build. **Never commit the key; never change it** (users would have to uninstall and lose their data).
-- Not built yet: the download page (sample shown to the owner 2026-12-29, awaiting approval), in-app web updates (planned: self-hosted capacitor-updater), exe.
+- **Download page** `/download` (`frontend/download/index.html`, `src/download/`): plain DOM, not part of the app build. Android button = `releases/download/app/LinguaTube.apk`; iPhone = Add to Home Screen steps; computer = install prompt. Linked from Settings (website) and, on Android browsers, from the home banner.
+- **In-app updates** (`Updates.java`, `src/updates.ts`, `components/AppUpdate.tsx`; no third-party plugin): the workflow publishes `update.zip` (~1 MB: everything except models and wasm) + `update.json` next to the APK. The app copies the big files out of its own APK (`update-keep.txt`), checks sha256, and starts the new web part on trial: if the page does not call `Native.ready()` (45 s, or a second start) it goes back to the previous one.
+- **Change anything in Java, the manifest or a Capacitor plugin → raise `NATIVE_LEVEL` in BOTH `src/app.ts` and `Updates.java`**, so old installs are told to download the whole APK instead of taking a small update that would break.
+- Not built: Windows exe (the computer installs the website).
 
 ## Testing notes (not in the repo)
 
@@ -182,4 +185,11 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - **Why (owner):** browser storage does not keep models and videos reliably; he asked for a real app, downloadable from the site, for Android, iPhone and computer. He approved with «بساز».
 - Branch `feat/android-app` (includes the unmerged fixes of `fix/resume-model-download`). See the Android section.
 - **Tested** on an Android 15 emulator (temporary CI branch, removed): app starts; picker + lasting pointer; with airplane mode the bundled model made English subtitles; after force-stop the video reopened without a picker and kept its subtitles; online translation appeared; YouTube player loads (CI address gets YouTube's bot check). Web: earlier 22+16+10+16 checks still pass. NOT tested: a real phone, A21s speed, speech output, saving files, the queue overnight, install over a signed build.
+
+### 2026-12-30 — Claude (Sonnet 5.6): download page, in-app updates, signed app, merged to main
+- **Why (owner):** «push the code so it is complete and I can use all versions». He added the two signing secrets; this was taken as permission to merge `feat/android-app` (with the resume/reopen fixes) into `main`.
+- Added the download page, in-app updates, new icon for the website too (service worker cache v5). The workflow refuses to publish an unsigned app from main.
+- **Tested:** signed CI build; earlier browser checks (66+16+10+16) pass; download page on Android/iPhone/desktop/320px viewports; on an Android 15 emulator (temporary branch `tmp/smoke`, plain-http fake update server): update installs and survives restart, offline subtitles work after it, damaged download refused, missing big file / higher native level asks for the APK, broken update rolls back by itself and after restarts.
+- NOT tested: any real phone (S21 Ultra, A21s, iPhone), updating from the real GitHub release on a phone, installing a new APK over an old one, speech output, saving files, overnight queue.
+- `tmp/smoke` and `tmp/smoke-out` are throw-away branches that could not be deleted from the session (HTTP 403).
 
