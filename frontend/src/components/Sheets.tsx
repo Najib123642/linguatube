@@ -2,11 +2,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TranscriptItem } from "../types";
 import { TRANSLATION_LANGS } from "../types";
-import { probeAudioTracks, type AudioTrackInfo } from "../audio/ffmpegExtract";
-import { langName, langOfTag, trackForLang } from "../languages";
-import { MODEL_MB, modelFor } from "../models";
-import { useDownloads } from "../downloads";
-import { downloadText, type Settings } from "../storage";
+import type { AudioTrackInfo } from "../audio/ffmpegExtract";
+import { langName, langOfTag } from "../languages";
+import { downloadText } from "../storage";
 import { safeFileName } from "../srt";
 import { formatTime } from "../utils";
 import { parseClock } from "../subtitles";
@@ -45,122 +43,6 @@ export function trackName(tr: AudioTrackInfo, n: number, fallback: string): stri
   const name = code ? langName(code) : tr.lang ? tr.lang.toUpperCase() : "";
   const title = tr.title && !tr.title.toLowerCase().includes(name.toLowerCase() || " ") ? tr.title : "";
   return [name || `${fallback} ${n}`, title].filter(Boolean).join(" · ");
-}
-
-interface MakeProps {
-  file: File;
-  settings: Settings;
-  initialLang: string;
-  initialTrack: number | null;
-  onStart: (lang: string, track?: number) => void;
-  onMoreLanguages: () => void;
-  onClose: () => void;
-}
-
-/** Which sound and which spoken language should the subtitles be made from. */
-export function MakeSheet({ file, settings, initialLang, initialTrack, onStart, onMoreLanguages, onClose }: MakeProps) {
-  const { t } = useI18n();
-  const num = useNum();
-  const downloads = useDownloads();
-  const [tracks, setTracks] = useState<AudioTrackInfo[] | null>(null);
-  const [lang, setLang] = useState(initialLang);
-  const [track, setTrack] = useState<number | null>(initialTrack);
-
-  useEffect(() => {
-    let dead = false;
-    probeAudioTracks(file)
-      .then((list) => {
-        if (dead) return;
-        setTracks(list);
-        setTrack((x) => x ?? (list.length > 1 ? trackForLang(list, initialLang) : null));
-      })
-      .catch(() => !dead && setTracks([]));
-    return () => {
-      dead = true;
-    };
-  }, [file, initialLang]);
-
-  const codes = [...new Set(["en", ...settings.heard, initialLang])];
-  const model = modelFor(lang, settings.quality, settings.multi);
-  const many = (tracks?.length ?? 0) > 1;
-
-  return (
-    <Sheet open title={t.genTitle} onClose={onClose}>
-      {tracks === null && <p className="hint center" role="status">{t.probing}</p>}
-      {many && (
-        <>
-          <p className="lab">{t.pickTrack}</p>
-          <div className="radios" role="radiogroup" aria-label={t.pickTrack}>
-            {tracks!.map((tr, i) => (
-              <button
-                type="button"
-                role="radio"
-                aria-checked={track === tr.index}
-                key={tr.index}
-                className={`radio${track === tr.index ? " on" : ""}`}
-                onClick={() => {
-                  setTrack(tr.index);
-                  const code = langOfTag(tr.lang);
-                  if (code) setLang(code);
-                }}
-              >
-                <i />
-                <bdi>{trackName(tr, i + 1, t.trackWord)}</bdi>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      <p className="lab">{t.spokenLang}</p>
-      <div className="langs">
-        {codes.map((c) => (
-          <button
-            type="button"
-            key={c}
-            className={lang === c ? "on" : ""}
-            aria-pressed={lang === c}
-            onClick={() => {
-              setLang(c);
-              const found = tracks && tracks.length > 1 ? trackForLang(tracks, c) : null;
-              if (found !== null) setTrack(found);
-            }}
-          >
-            <bdi>{langName(c)}</bdi>
-          </button>
-        ))}
-        <button type="button" onClick={onMoreLanguages}><Icon name="plus" size={14} /> {t.moreLangs}</button>
-      </div>
-      {!downloads.done.has(model) && <p className="hint">{fill(t.firstDownload, { n: num(MODEL_MB[model] ?? 80) })}</p>}
-      <button
-        type="button"
-        className="black wide"
-        disabled={tracks === null || (many && track === null)}
-        onClick={() => onStart(lang, many ? track! : undefined)}
-      >
-        {t.genButton}
-      </button>
-    </Sheet>
-  );
-}
-
-/** Several videos at once in the queue: ask the language one time for all of them. */
-export function BulkSheet({ count, heard, onStart, onClose }: { count: number; heard: string[]; onStart: (lang: string) => void; onClose: () => void }) {
-  const { t } = useI18n();
-  const num = useNum();
-  const [lang, setLang] = useState("en");
-  return (
-    <Sheet open title={fill(t.bulkTitle, { n: num(count) })} onClose={onClose}>
-      <p className="lab">{t.spokenLang}</p>
-      <div className="langs">
-        {[...new Set(["en", ...heard])].map((c) => (
-          <button type="button" key={c} className={lang === c ? "on" : ""} aria-pressed={lang === c} onClick={() => setLang(c)}>
-            <bdi>{langName(c)}</bdi>
-          </button>
-        ))}
-      </div>
-      <button type="button" className="black wide" onClick={() => onStart(lang)}>{t.genButton}</button>
-    </Sheet>
-  );
 }
 
 interface AudioProps {
@@ -214,12 +96,14 @@ export function LangSheet({ value, onSelect, onClose }: { value: string; onSelec
 }
 
 /** Fix one sentence: its words, or when it starts. */
-export function LineSheet({ item, index, onSave, onSetTime, onDelete, onClose }: {
+export function LineSheet({ item, index, onSave, onSetTime, onDelete, onAgain, onClose }: {
   item: TranscriptItem;
   index: number;
   onSave: (index: number, text: string) => void;
   onSetTime: (index: number, shiftRest: boolean) => void;
   onDelete: (index: number) => void;
+  /** Only for a video on the device: its sound can be heard again. */
+  onAgain?: () => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -234,6 +118,7 @@ export function LineSheet({ item, index, onSave, onSetTime, onDelete, onClose }:
         <button type="button" className="soft" title={t.setNowShiftHint} onClick={() => { onSetTime(index, true); onClose(); }}>{t.setNowShift}</button>
       </div>
       <p className="hint">{t.setNowHint}</p>
+      {onAgain && <Item icon="refresh-cw" label={t.redo} onClick={onAgain} />}
       <Item icon="trash-2" danger label={t.editDelete} onClick={() => { onDelete(index); onClose(); }} />
     </Sheet>
   );

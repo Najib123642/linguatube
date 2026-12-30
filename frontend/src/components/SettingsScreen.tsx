@@ -205,7 +205,8 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
         <div className="card">
           <h4>{t.storageTitle}</h4>
           {est && <p className="hint">{t.storageUsed}: <bdi>{formatBytes(est.usage) || "0 KB"} / {formatBytes(est.quota)}</bdi></p>}
-          {safe === true && <p className="hint">{t.storageSafe}</p>}
+          {APP && <p className="hint">{t.storageApp}</p>}
+          {safe === true && !APP && <p className="hint">{t.storageSafe}</p>}
           {safe === false && !APP && (
             <>
               <p className="hint bad">{t.storageRisk}</p>

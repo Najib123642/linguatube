@@ -2,7 +2,7 @@
 import { pipeline, env } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
 import { cleanItems } from "./asrClean";
-import { downloadedModels, modelStore, resumableFetch } from "./models";
+import { downloadedModels, isStored, modelStore, resumableFetch, setStoredFiles, type StoredFiles } from "./models";
 import { APP } from "./app";
 import ortWasm from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
 import ortMjs from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url";
@@ -16,7 +16,7 @@ env.customCache = modelStore;
 if (APP) env.backends.onnx.wasm!.wasmPaths = { wasm: ortWasm, mjs: ortMjs };
 
 type InMsg =
-  | { type: "load"; model: string }
+  | { type: "load"; model: string; files?: StoredFiles }
   | { type: "chunk"; id: number; audio: Float32Array; offset: number; language?: string };
 
 let asr: Promise<any> | null = null;
@@ -48,10 +48,11 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
   try {
     if (msg.type === "load") {
       model = msg.model;
+      setStoredFiles(msg.files ?? {});
       self.postMessage({ type: "download", progress: 0 });
       await getAsr(model);
       // the library works on even when the phone refused to store the files; say so
-      self.postMessage({ type: "ready", saved: (await downloadedModels()).has(model) });
+      self.postMessage({ type: "ready", saved: isStored(model) || (await downloadedModels()).has(model) });
       return;
     }
 

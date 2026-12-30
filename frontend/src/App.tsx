@@ -12,7 +12,7 @@ import { useI18n } from "./contexts/I18nContext";
 import { canPickHandles, loadVideo, openStored, pickWithHandles, saveHandle, type Picked } from "./videoStore";
 import {
   loadPartial, loadPosition, savePosition, loadSync, saveSync, loadSettings, saveSettings, SUB_SCALE,
-  loadTargetLang, saveTargetLang, loadSubLang, loadSubTrack, saveSubChoice, downloadText, type Settings, type Partial as PartialRun,
+  loadTargetLang, saveTargetLang, loadSubLang, loadSubTrack, saveSubChoice, clearPartial, downloadText, type Settings, type Partial as PartialRun,
 } from "./storage";
 import type { PlayerHandle } from "./player";
 import {
@@ -20,11 +20,10 @@ import {
   isDefaultTitle, localNameFromId, sortedLibrary, youtubeThumb, fetchYouTubeTitle, loadCachedTranscript, saveCachedTranscript,
 } from "./library";
 import { useAudioTrack } from "./useAudioTrack";
-import { findEnglishTrack } from "./audio/ffmpegExtract";
-import { langOfTag } from "./languages";
 import { prefetchDictionary } from "./dict";
 import { refreshDownloads } from "./downloads";
-import { Item, Sheet, useNum, useToast } from "./ui/kit";
+import { MODELS, MULTI_MODELS, type MultiQuality, type Quality } from "./models";
+import { Item, Sheet, fill, useNum, useToast } from "./ui/kit";
 import Icon, { type IconName } from "./ui/Icon";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
@@ -36,8 +35,10 @@ import LibraryScreen from "./components/LibraryScreen";
 import QueueScreen from "./components/QueueScreen";
 import PracticeScreen from "./components/PracticeScreen";
 import SettingsScreen from "./components/SettingsScreen";
-import { AddSheet, AudioSheet, BulkSheet, ImportSheet, LangSheet, LineSheet, LinkSheet, MakeSheet, SyncSheet, TextSheet } from "./components/Sheets";
+import { AddSheet, AudioSheet, ImportSheet, LangSheet, LineSheet, LinkSheet, SyncSheet, TextSheet } from "./components/Sheets";
 import { errorText as jobError, runningText } from "./components/jobText";
+import { CompareSheet, MakeSheet, RelineSheet, type MakeChoice } from "./components/MakeSheet";
+import { changedLines, dropPrevious, loadPrevious, savePrevious } from "./redo";
 import InstallPrompt from "./components/InstallPrompt";
 import { UpdateBanner } from "./components/AppUpdate";
 import { startUpdates } from "./updates";
@@ -54,7 +55,9 @@ const localId = (file: File) => `local:${file.name}:${file.size}:${file.lastModi
 type Screen = "play" | "lib" | "queue" | "prac" | "set";
 type SheetState =
   | { type: "add" | "link" | "more" | "audio" | "lang" | "sync" | "import" | "text" }
-  | { type: "make"; id: string; file: File }
+  | { type: "make"; id: string; file: File; again?: boolean }
+  | { type: "reline"; index: number }
+  | { type: "compare" }
   | { type: "bulk"; files: File[] }
   | { type: "line"; index: number };
 
@@ -296,7 +299,7 @@ function App() {
 
   const tooBig = useCallback((file: File) => file.size > (isPhone() ? MAX_PHONE_BYTES : MAX_LOCAL_BYTES), []);
 
-  const addMany = useCallback((files: File[], lang?: string) => {
+  const addMany = useCallback((files: File[], lang?: string, opts: { model?: string; short?: boolean } = {}) => {
     let added = 0;
     let had = 0;
     let big = 0;
@@ -305,7 +308,7 @@ function App() {
       if (tooBig(file)) { big++; continue; }
       if ((loadCachedTranscript(id) ?? []).length > 0 && !loadPartial(id)) { had++; continue; }
       if (lang) saveSubChoice(id, lang);
-      enqueue(id, file, { title: localNameFromId(id) });
+      enqueue(id, file, { title: localNameFromId(id), ...opts });
       added++;
     }
     setLibrary(loadLibrary());
@@ -337,9 +340,8 @@ function App() {
         if (!tooBig(p.file)) await link(localId(p.file), p.handle);
       }
     }
-    if (settingsRef.current.heard.length > 1) setSheet({ type: "bulk", files });
-    else addMany(files);
-  }, [link, tooBig, addMany]);
+    setSheet({ type: "bulk", files });
+  }, [link, tooBig]);
 
   /* the file dialogs must open inside the tap itself: no await before them */
   const pickOne = useCallback((attach: { id: string; open: boolean } | null = null) => {
@@ -396,22 +398,15 @@ function App() {
 
   /* ── making subtitles ── */
 
-  const startMaking = useCallback((id: string, file: File) => {
+  const startMaking = useCallback((id: string, file: File, opts: { model?: string; short?: boolean } = {}) => {
     if (tooBig(file)) return say(isPhone() ? t.genTooBigPhone : t.genTooBig);
     setFetchError(null);
-    enqueue(id, file);
+    enqueue(id, file, opts);
     if (id !== videoIdRef.current) say(t.queueAdded);
   }, [tooBig, say, t]);
 
-  /** Start right away when there is nothing to ask; otherwise ask which sound and language. */
-  const askMake = useCallback((id: string, file: File) => {
-    const tracks = id === videoIdRef.current ? audio.tracks : [];
-    const unclear =
-      (tracks.length > 1 && findEnglishTrack(tracks) === null) ||
-      (tracks.length === 1 && !["", "en"].includes(langOfTag(tracks[0].lang)));
-    if (loadSubTrack(id) === null && (settingsRef.current.heard.length > 1 || unclear)) setSheet({ type: "make", id, file });
-    else startMaking(id, file);
-  }, [audio.tracks, startMaking]);
+  /** Always ask first: which language, which model, what to translate to. */
+  const askMake = useCallback((id: string, file: File) => setSheet({ type: "make", id, file }), []);
 
   const chooseFor = useCallback(async (id: string) => {
     const file = getFile(id) ?? (await loadVideo(id, true));
@@ -462,12 +457,50 @@ function App() {
 
   const replaceSubs = useCallback(() => {
     const id = videoIdRef.current;
-    if (!id || !window.confirm(t.replaceConfirm)) return;
+    if (!id) return;
+    // a video on the device: nothing is removed until the choices are confirmed
+    if (isLocalId(id) && localFile) return setSheet({ type: "make", id, file: localFile, again: true });
+    if (!window.confirm(t.replaceConfirm)) return;
     setSheet(null);
     removeSubs(id);
     if (!isLocalId(id)) void openYouTube(id); // try the YouTube captions again
-    else if (localFile) setSheet({ type: "make", id, file: localFile });
   }, [t.replaceConfirm, removeSubs, openYouTube, localFile]);
+
+  /* ── what the person chose in the sheet ── */
+
+  const applyChoice = useCallback((c: MakeChoice) => {
+    const s = settingsRef.current;
+    const patch: Partial<Settings> = { awake: c.awake };
+    const quality = (Object.keys(MODELS) as Quality[]).find((q) => MODELS[q] === c.model);
+    const multi = (Object.keys(MULTI_MODELS) as MultiQuality[]).find((q) => MULTI_MODELS[q] === c.model);
+    if (quality) patch.quality = quality;
+    else if (multi && c.lang !== "en") patch.multi = multi;
+    if (!s.heard.includes(c.lang)) patch.heard = [...s.heard, c.lang];
+    patchSettings(patch);
+    if (c.translate) {
+      setTargetLang(c.translate);
+      saveTargetLang(c.translate);
+    }
+    changeShowTr(!!c.translate);
+  }, [patchSettings, changeShowTr]);
+
+  const restorePrevious = useCallback(() => {
+    const id = videoIdRef.current;
+    const old = id ? loadPrevious(id) : null;
+    if (!id || !old) return;
+    removeJob(id);
+    clearPartial(id);
+    setPartial(null);
+    removeLineTranslations(id);
+    applyTranscript(old);
+    dropPrevious(id);
+    setSheet(null);
+  }, [applyTranscript]);
+
+  const keepNew = useCallback(() => {
+    if (videoIdRef.current) dropPrevious(videoIdRef.current);
+    setSheet(null);
+  }, []);
 
   /* ── editing the text ── */
 
@@ -828,6 +861,9 @@ function App() {
   const line = current >= 0 ? transcript[current] ?? null : null;
   const word = line ? findActiveWord(line.text.split(/\s+/).filter(Boolean).length, line.start, line.duration, currentTime, syncOffset) : -1;
   const hasText = transcript.length > 0;
+  const previous = useMemo(() => (videoId ? loadPrevious(videoId) : null), [videoId, transcript, sheet]);
+  const differences = useMemo(() => (previous ? changedLines(previous, transcript) : []), [previous, transcript]);
+  const making = jobs.some((j) => j.status === "running" || j.status === "queued");
   const rate = writing !== null && slow ? Math.min(0.6, settings.speed) : settings.speed;
   const busy = myJob?.status === "running" || myJob?.status === "queued";
 
@@ -864,6 +900,11 @@ function App() {
         {myJob?.status === "error" ? jobError(t, myJob.error) : t.partialStopped} <bdi>{num(formatTime(partial.doneUntil))}</bdi>
       </span>
       <button type="button" className="black" onClick={() => videoId && localFile && startMaking(videoId, localFile)}>{t.partialContinue}</button>
+    </div>
+  ) : previous && hasText ? (
+    <div className="status" role="status">
+      <span>{differences.length ? fill(t.cmpDone, { n: num(differences.length) }) : t.cmpSame}</span>
+      <button type="button" className="black" onClick={() => setSheet({ type: "compare" })}>{t.cmpSee}</button>
     </div>
   ) : null;
 
@@ -977,7 +1018,8 @@ function App() {
                   <Icon name="captions" size={19} /> {failed ? t.retry : t.genButton}
                 </button>
               )}
-              <button type="button" className="soft wide" onClick={() => localFile && setSheet({ type: "make", id: videoId, file: localFile })}>{t.otherLang}</button>
+              {failed && <button type="button" className="soft wide" onClick={() => localFile && setSheet({ type: "make", id: videoId, file: localFile })}>{t.makeTitle}</button>}
+              {previous && <button type="button" className="soft wide" onClick={restorePrevious}>{t.cmpBack}</button>}
               <button type="button" className="soft wide" onClick={() => setSheet({ type: "import" })}>{t.importTitle}</button>
             </>
           )
@@ -1030,7 +1072,9 @@ function App() {
         </>
       )}
       <Item icon="upload" label={t.importTitle} onClick={openSheet("import")} />
-      {hasText && <Item icon="refresh-cw" label={t.replaceSubs} onClick={replaceSubs} />}
+      {hasText && !(myJob?.status === "running" || myJob?.status === "queued") && (
+        <Item icon="refresh-cw" label={videoId && isLocalId(videoId) ? t.redo : t.replaceSubs} onClick={replaceSubs} />
+      )}
       <Item icon="list-plus" label={t.queueTitle} onClick={() => goScreen("queue")} />
       <Item icon="house" label={t.home} onClick={closeVideo} />
     </Sheet>
@@ -1197,21 +1241,69 @@ function App() {
       {sheet?.type === "make" && (
         <MakeSheet
           key={sheet.id}
+          title={sheet.again ? t.redoTitle : t.makeTitle}
+          again={sheet.again}
           file={sheet.file}
           settings={settings}
           initialLang={loadSubLang(sheet.id)}
           initialTrack={loadSubTrack(sheet.id)}
-          onStart={(lang, track) => {
-            saveSubChoice(sheet.id, lang, track);
-            startMaking(sheet.id, sheet.file);
+          initialModel={jobs.find((j) => j.id === sheet.id)?.model}
+          targetLang={targetLang}
+          showTr={showTr}
+          onStart={(c) => {
+            applyChoice(c);
+            saveSubChoice(sheet.id, c.lang, c.track);
+            if (sheet.again) {
+              // a half-finished attempt must not replace the good text kept from before it
+              const old = loadPartial(sheet.id) && loadPrevious(sheet.id) ? null : loadCachedTranscript(sheet.id);
+              removeSubs(sheet.id);
+              if (old) savePrevious(sheet.id, old);
+            }
+            startMaking(sheet.id, sheet.file, { model: c.model, short: c.short });
             closeSheet();
           }}
-          onMoreLanguages={() => goScreen("set")}
           onClose={closeSheet}
         />
       )}
       {sheet?.type === "bulk" && (
-        <BulkSheet count={sheet.files.length} heard={settings.heard} onStart={(lang) => addMany(sheet.files, lang)} onClose={closeSheet} />
+        <MakeSheet
+          title={fill(t.bulkTitle, { n: num(sheet.files.length) })}
+          file={null}
+          settings={settings}
+          initialLang="en"
+          initialTrack={null}
+          targetLang={targetLang}
+          showTr={showTr}
+          onStart={(c) => {
+            applyChoice(c);
+            addMany(sheet.files, c.lang, { model: c.model, short: c.short });
+          }}
+          onClose={closeSheet}
+        />
+      )}
+      {sheet?.type === "reline" && transcript[sheet.index] && videoId && localFile && (
+        <RelineSheet
+          item={transcript[sheet.index]}
+          file={localFile}
+          lang={subLang}
+          track={loadSubTrack(videoId)}
+          used={jobs.find((j) => j.id === videoId)?.model}
+          settings={settings}
+          busy={making}
+          onPlay={() => playSentence(sheet.index, false)}
+          onTake={(text) => editLine(sheet.index, text)}
+          onAll={replaceSubs}
+          onClose={closeSheet}
+        />
+      )}
+      {sheet?.type === "compare" && previous && (
+        <CompareSheet
+          changes={differences}
+          onJump={(i) => { closeSheet(); goToLine(i); }}
+          onBack={restorePrevious}
+          onKeep={keepNew}
+          onClose={closeSheet}
+        />
       )}
       {sheet?.type === "line" && transcript[sheet.index] && (
         <LineSheet
@@ -1220,6 +1312,7 @@ function App() {
           onSave={editLine}
           onSetTime={setLineTime}
           onDelete={(i) => editLine(i, null)}
+          onAgain={videoId && isLocalId(videoId) && localFile ? () => setSheet({ type: "reline", index: sheet.index }) : undefined}
           onClose={closeSheet}
         />
       )}

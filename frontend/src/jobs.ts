@@ -11,8 +11,9 @@ import { useSyncExternalStore } from "react";
 import type { TranscriptItem } from "./types";
 import type { AudioSource, AudioTrackInfo } from "./audio/ffmpegExtract";
 import { SAMPLE_RATE, SMALL_BYTES, decodeAudio, memorySource, type WhisperPhase } from "./whisper";
-import { quietCut } from "./asrClean";
-import { isMultilingual, keepStorage, modelFor, type MultiQuality, type Quality } from "./models";
+import { quietCut, splitShort } from "./asrClean";
+import { isMultilingual, keepStorage, modelFor, type MultiQuality, type Quality, type StoredFiles } from "./models";
+import { ensureModel, filesFor } from "./modelFiles";
 import { trackForLang } from "./languages";
 import { clearPartial, loadPartial, loadSettings, loadSubLang, loadSubTrack, savePartial, storageEstimate } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
@@ -28,6 +29,10 @@ export interface Job {
   multi: MultiQuality;
   /** Language spoken in the video. */
   lang: string;
+  /** A model chosen for this video; undefined = the usual one for `quality`/`multi`. */
+  model?: string;
+  /** Cut long sentences into short lines. */
+  short?: boolean;
   /** Audio track to transcribe; undefined = the one the file marks with `lang`. */
   track?: number;
   status: JobStatus;
@@ -56,7 +61,7 @@ const listeners = new Set<() => void>();
 function persist() {
   try {
     const slim = jobs.map((j) => ({
-      id: j.id, title: j.title, quality: j.quality, multi: j.multi, lang: j.lang, track: j.track,
+      id: j.id, title: j.title, quality: j.quality, multi: j.multi, lang: j.lang, track: j.track, model: j.model, short: j.short,
       status: j.status, error: j.error, detail: j.detail, attempts: j.attempts,
     }));
     localStorage.setItem(KEY, JSON.stringify(slim));
@@ -192,7 +197,11 @@ function killWorker() {
   failAll();
 }
 
-function ensureWorker(model: string) {
+let workerFiles: StoredFiles = {};
+let modelWait: AbortController | null = null; // the app is fetching the model for the running job
+
+function ensureWorker(model: string, files?: StoredFiles) {
+  if (files) workerFiles = files;
   if (worker && workerModel === model && !workerFailed) return;
   killWorker();
   const w = new Worker(new URL("./whisper.worker.ts", import.meta.url), { type: "module" });
@@ -221,7 +230,7 @@ function ensureWorker(model: string) {
     workerError = e.message || "worker-crash";
     failAll(workerError);
   };
-  w.postMessage({ type: "load", model });
+  w.postMessage({ type: "load", model, files: workerFiles });
 }
 
 function patchRunning(id: string, f: (j: Job) => Partial<Job>) {
@@ -248,7 +257,8 @@ function sliceLen(from: number, max: number): number {
   return Math.min(len, max);
 }
 
-function appendFresh(id: string, fresh: TranscriptItem[]): boolean {
+function appendFresh(id: string, heard: TranscriptItem[], short?: boolean): boolean {
+  const fresh = short ? splitShort(heard) : heard;
   // Re-read from storage so line edits made while the job runs are kept.
   const cur = loadCachedTranscript(id) ?? [];
   const last = cur[cur.length - 1];
@@ -284,9 +294,18 @@ async function runJob(id: string) {
   let source: AudioSource | null = null;
 
   try {
-    const model = modelFor(job.lang, job.quality, job.multi);
+    // an English-only model cannot write another language, whatever was chosen before
+    const model = job.model && (job.lang === "en" || isMultilingual(job.model)) ? job.model : modelFor(job.lang, job.quality, job.multi);
     const language = isMultilingual(model) ? job.lang : undefined;
-    ensureWorker(model);
+    let own: StoredFiles = {};
+    if (APP) {
+      modelWait = new AbortController();
+      await ensureModel(model, (p) => patchRunning(id, () => ({ phase: "downloading", progress: p / 100 })), modelWait.signal);
+      own = await filesFor(model);
+      if (!alive()) return;
+      patch(id, { phase: "decoding", progress: 0 });
+    }
+    ensureWorker(model, own);
     if (modelReady) patch(id, { phase: "decoding" });
 
     // ffmpeg first: it sees every audio track (a dubbed movie has several). The browser's own
@@ -372,7 +391,7 @@ async function runJob(id: string) {
 
       const fresh = await hear(audio.slice(0, cut), audioStart);
       if (!alive()) return;
-      if (!appendFresh(id, fresh)) throw new Error("storage");
+      if (!appendFresh(id, fresh, job.short)) throw new Error("storage");
       // extract the next slice after this one, so a failed extraction cannot go unnoticed
       next = more ? read(nextFrom, sliceLen(nextFrom, max)) : Promise.resolve(new Float32Array(0));
       next.catch(() => {});
@@ -410,6 +429,7 @@ async function runJob(id: string) {
   } catch (err) {
     if (!alive()) return;
     const m = err instanceof Error ? err.message : String(err);
+    console.warn("subtitles failed:", m);
     const code = classify(m);
     patch(id, { status: "error", phase: "error", error: code, detail: code === m ? null : m.slice(0, 200), engine: false, etaSeconds: null });
     if (code === "model" || code === "memory" || code === "net") killWorker();
@@ -481,7 +501,7 @@ async function pump() {
 /* ── public actions ── */
 
 /** Add a video to the line (or resume it). Returns false if it already has finished subtitles. */
-export function enqueue(id: string, file: File, opts: { title?: string } = {}): boolean {
+export function enqueue(id: string, file: File, opts: { title?: string; model?: string; short?: boolean } = {}): boolean {
   files.set(id, file);
   const existing = jobs.find((j) => j.id === id);
   if (existing && (existing.status === "running" || existing.status === "queued")) return true;
@@ -503,6 +523,8 @@ export function enqueue(id: string, file: File, opts: { title?: string } = {}): 
     multi: settings.multi,
     lang: loadSubLang(id),
     track: loadSubTrack(id) ?? undefined,
+    model: opts.model ?? existing?.model,
+    short: opts.short ?? existing?.short,
     status: "queued",
     phase: "idle",
     progress: part && part.total ? part.doneUntil / part.total : 0,
@@ -546,6 +568,7 @@ export function stopJob(id: string) {
   if (!j) return;
   if (j.status === "running") {
     runToken++;
+    modelWait?.abort();
     killWorker();
   }
   if (j.status === "running" || j.status === "queued") patch(id, { status: "stopped", phase: "idle", etaSeconds: null, engine: false });
@@ -593,6 +616,8 @@ function restore() {
           multi: s.multi === "strong" ? "strong" : "light",
           lang: typeof s.lang === "string" ? s.lang : "en",
           track: typeof s.track === "number" ? s.track : undefined,
+          model: typeof s.model === "string" ? s.model : undefined,
+          short: s.short === true,
           status: crashed ? "error" : unfinished ? "queued" : s.status,
           phase: "idle",
           progress: p && p.total ? p.doneUntil / p.total : 0,

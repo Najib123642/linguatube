@@ -18,6 +18,12 @@ interface LinguaNative {
   appInfo(): Promise<{ nativeLevel: number }>;
   ready(): Promise<void>;
   installUpdate(o: { url: string; sha256: string; version: number }): Promise<void>;
+  modelFiles(): Promise<{ root: string; files: { name: string; size: number }[] }>;
+  modelFetch(o: { url: string; name: string }): Promise<void>;
+  modelCancel(o: { name: string }): Promise<void>;
+  modelWrite(o: { name: string; data: string; offset: number; total: number }): Promise<void>;
+  modelDelete(o: { model: string }): Promise<void>;
+  addListener(event: "modelProgress", cb: (e: { name: string; done: number; total: number }) => void): Promise<{ remove(): Promise<void> }>;
   addListener(event: "updateProgress", cb: (e: { percent: number }) => void): Promise<{ remove(): Promise<void> }>;
 }
 
@@ -25,7 +31,7 @@ export const Native = registerPlugin<LinguaNative>("LinguaNative");
 
 const holds = new Set<string>();
 /** Keep the screen on while something is running; off again when nothing needs it. */
-export function holdScreenInApp(why: "jobs" | "download", on: boolean) {
+export function holdScreenInApp(why: "jobs" | "download" | "model", on: boolean) {
   if (on) holds.add(why);
   else holds.delete(why);
   void Native.keepScreenOn({ on: holds.size > 0 }).catch(() => {});
