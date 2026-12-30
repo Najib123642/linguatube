@@ -2,7 +2,7 @@
 import { pipeline, env } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
 import { cleanItems } from "./asrClean";
-import { downloadedModels, isStored, modelStore, resumableFetch, useStoredFiles, type StoredFiles } from "./models";
+import { downloadedModels, isStored, modelStore, resumableFetch, setStoredFiles, type StoredFiles } from "./models";
 import { APP } from "./app";
 import ortWasm from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
 import ortMjs from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url";
@@ -48,7 +48,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
   try {
     if (msg.type === "load") {
       model = msg.model;
-      useStoredFiles(msg.files ?? {});
+      setStoredFiles(msg.files ?? {});
       self.postMessage({ type: "download", progress: 0 });
       await getAsr(model);
       // the library works on even when the phone refused to store the files; say so
