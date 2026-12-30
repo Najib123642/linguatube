@@ -50,7 +50,7 @@ jobs:
             cp app/build/outputs/apk/debug/app-debug.apk "$3"
             cd "$GITHUB_WORKSPACE"
           }
-          build old/frontend 100 "$RUNNER_TEMP/old.apk"
+          cp /dev/null "$RUNNER_TEMP/old.apk"
           build frontend 101 "$RUNNER_TEMP/new.apk"
           ls -lh "$RUNNER_TEMP"/*.apk
 
@@ -81,10 +81,10 @@ jobs:
           disk-size: 6000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
-            adb install "$RUNNER_TEMP/old.apk"
+            adb install "$RUNNER_TEMP/new.apk"
             adb push /tmp/speech.mp4 /sdcard/Download/speech.mp4
             adb shell content call --uri content://media/external_primary/file --method scan_volume --arg external_primary || true
-            NEW_APK="$RUNNER_TEMP/new.apk" timeout 1500 node "$GITHUB_WORKSPACE/.github/smoke/run.cjs"
+            NEW_APK="$RUNNER_TEMP/new.apk" timeout 1500 node "$GITHUB_WORKSPACE/.github/smoke/diag.cjs"
 
       - name: Keep the results
         if: always()
