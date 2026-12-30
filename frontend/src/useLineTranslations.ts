@@ -5,6 +5,10 @@ import { translateLines } from "./api";
 const BATCH = 30;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Pause before another round; with no internet, until it is back. */
+const waitOnline = (ms: number) =>
+  navigator.onLine ? wait(ms) : new Promise((r) => window.addEventListener("online", r, { once: true }));
+
 /** Cached translations are stored per video and language; the key ends with the number of lines they cover. */
 function readCached(prefix: string, n: number): string[] {
   let best: string[] = [];
@@ -73,20 +77,20 @@ export function useLineTranslations(
 
     let cancelled = false;
     (async () => {
-      const todo: number[] = [];
-      for (let i = 0; i < n; i++) if (!out[i]) todo.push(i);
-      for (let b = 0; b < todo.length; b += BATCH) {
-        const idx = todo.slice(b, b + BATCH);
-        const lines = idx.map((i) => transcript[i].text);
-        for (let attempt = 0; attempt < 2; attempt++) {
+      // a weak connection or a busy translator leaves some lines empty: ask for those again, a few rounds
+      for (let round = 0; round < 6 && !cancelled; round++) {
+        if (round) await waitOnline(Math.min(2000 * 2 ** (round - 1), 30000));
+        const todo: number[] = [];
+        for (let i = 0; i < n; i++) if (!out[i] && transcript[i].text.trim()) todo.push(i);
+        if (!todo.length) break;
+        for (let b = 0; b < todo.length && !cancelled; b += BATCH) {
+          const idx = todo.slice(b, b + BATCH);
           try {
-            const res = await translateLines(lines, lang);
+            const res = await translateLines(idx.map((i) => transcript[i].text), lang);
             if (cancelled) return;
             res.forEach((r, j) => (out[idx[j]] = r));
             setTranslations(out.slice());
-            break;
           } catch {
-            if (cancelled) return;
             await wait(1500);
           }
         }

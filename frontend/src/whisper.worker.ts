@@ -2,8 +2,18 @@
 import { pipeline, env } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
 import { cleanItems } from "./asrClean";
+import { downloadedModels, modelStore, resumableFetch } from "./models";
+import { APP } from "./app";
+import ortWasm from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
+import ortMjs from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url";
 
 env.allowLocalModels = false;
+// a download cut off half way carries on instead of starting from zero
+env.fetch = resumableFetch;
+env.useCustomCache = true;
+env.customCache = modelStore;
+// the app carries the engine inside it instead of fetching it from a CDN
+if (APP) env.backends.onnx.wasm!.wasmPaths = { wasm: ortWasm, mjs: ortMjs };
 
 type InMsg =
   | { type: "load"; model: string }
@@ -40,7 +50,8 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
       model = msg.model;
       self.postMessage({ type: "download", progress: 0 });
       await getAsr(model);
-      self.postMessage({ type: "ready" });
+      // the library works on even when the phone refused to store the files; say so
+      self.postMessage({ type: "ready", saved: (await downloadedModels()).has(model) });
       return;
     }
 

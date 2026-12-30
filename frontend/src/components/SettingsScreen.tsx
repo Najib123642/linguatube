@@ -1,3 +1,4 @@
+import { APP, BUNDLED_MODEL } from "../app";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { buildBackup, downloadText, restoreBackup, storageEstimate, SPEEDS, type Settings, type SubSize, type SubStyle } from "../storage";
@@ -8,6 +9,7 @@ import { TRANSLATION_LANGS } from "../types";
 import { removeDownload, startDownload, useDownloads } from "../downloads";
 import { Line, Page, Seg, Sheet, Switch, fill, useNum } from "../ui/kit";
 import Icon from "../ui/Icon";
+import { UpdateCard } from "./AppUpdate";
 
 interface Props {
   settings: Settings;
@@ -26,9 +28,15 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [est, setEst] = useState<{ usage: number; quota: number } | null>(null);
   const [remove, setRemove] = useState<string | null>(null);
+  const [safe, setSafe] = useState<boolean | null>(null);
+  const protect = async () => {
+    const ok = await navigator.storage?.persist?.().catch(() => false);
+    setSafe(!!ok);
+  };
 
   useEffect(() => {
     void storageEstimate().then(setEst);
+    void navigator.storage?.persisted?.().then(setSafe, () => {});
   }, [downloads.done]);
 
   const exportBackup = () => {
@@ -51,25 +59,32 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
   const pack = (model: string, name: string) => {
     const busy = downloads.busy[model];
     const have = downloads.done.has(model);
+    const saved = have ? undefined : downloads.partial[model];
     return (
       <div className="row pack" key={model}>
         <span className="nm">
           <b>{name}</b>
           <small>
             <bdi>{num(MODEL_MB[model])} MB</bdi>
-            {downloads.failed[model] && <span className="bad"> · {t.downloadFailed}</span>}
+            {busy === undefined && saved !== undefined && <span> · {fill(t.partSaved, { n: num(saved) })}</span>}
+            {busy === undefined && downloads.failed[model] && <span className="bad"> · {downloads.failed[model] === "space" ? t.notSaved : t.downloadFailed}</span>}
           </small>
           {busy !== undefined && <i className="bar2"><u style={{ width: `${busy}%` }} /></i>}
         </span>
         {busy !== undefined ? (
           <em className="pct">{num(busy)}٪</em>
+        ) : APP && model === BUNDLED_MODEL ? (
+          <span className="have"><Icon name="circle-check" size={17} weight={2.2} /> {t.builtIn}</span>
         ) : have ? (
           <>
             <span className="have"><Icon name="circle-check" size={17} weight={2.2} /> {t.downloaded}</span>
             <button type="button" className="ib" onClick={() => setRemove(model)} aria-label={`${t.delete}: ${name}`}><Icon name="trash-2" size={17} /></button>
           </>
         ) : (
-          <button type="button" className="black" onClick={() => void startDownload(model)}>{t.download}</button>
+          <>
+            <button type="button" className="black" onClick={() => void startDownload(model)}>{saved === undefined ? t.download : t.resume}</button>
+            {saved !== undefined && <button type="button" className="ib" onClick={() => setRemove(model)} aria-label={`${t.delete}: ${name}`}><Icon name="trash-2" size={17} /></button>}
+          </>
         )}
       </div>
     );
@@ -93,6 +108,19 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
   return (
     <>
       <Page title={t.settings} sub={t.settingsSub}>
+        {APP ? (
+          <UpdateCard />
+        ) : (
+          <div className="card">
+            <a className="opt" href="/download">
+              <span>
+                {t.getApp}
+                <small>{t.getAppHint}</small>
+              </span>
+              <span className="chev go-chev"><Icon name="chevron-right" size={18} /></span>
+            </a>
+          </div>
+        )}
         <div className="card">
           <h4>{t.speed}</h4>
           <Seg label={t.speed} value={settings.speed} onChange={(speed) => onChange({ speed })} options={SPEEDS.map((s) => [s, num(s)])} />
@@ -172,7 +200,18 @@ export default function SettingsScreen({ settings, onChange, showTr, onShowTr, t
           </div>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={onRestore} />
           {msg && <p className={`hint${msg.ok ? "" : " bad"}`} role="status">{msg.text}</p>}
+          </div>
+
+        <div className="card">
+          <h4>{t.storageTitle}</h4>
           {est && <p className="hint">{t.storageUsed}: <bdi>{formatBytes(est.usage) || "0 KB"} / {formatBytes(est.quota)}</bdi></p>}
+          {safe === true && <p className="hint">{t.storageSafe}</p>}
+          {safe === false && !APP && (
+            <>
+              <p className="hint bad">{t.storageRisk}</p>
+              <button type="button" className="soft wide" onClick={() => void protect()}>{t.storageProtect}</button>
+            </>
+          )}
         </div>
       </Page>
 

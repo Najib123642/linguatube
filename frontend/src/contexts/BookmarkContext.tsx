@@ -1,3 +1,4 @@
+import { downloadText } from "../storage";
 import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
 import type { Bookmark } from "../types";
 
@@ -93,15 +94,7 @@ export function BookmarkProvider({ children }: { children: ReactNode }) {
     const head = ["Word", "Translation", "Sentence", "Sentence translation", "Note", "Language", "Video", "Time (s)", "Date"].join(",");
     // BOM so Excel and Anki read Persian/Arabic text correctly
     const text = "\uFEFF" + head + "\n" + rows.join("\n");
-    const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "linguatube-words.csv";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    downloadText("linguatube-words.csv", text, "text/csv");
   }, [bookmarks]);
 
   return (

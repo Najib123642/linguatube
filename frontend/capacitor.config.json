@@ -1,0 +1,7 @@
+{
+  "appId": "com.najib.linguatube",
+  "appName": "LinguaTube",
+  "webDir": "dist",
+  "android": { "backgroundColor": "#ffffff" },
+  "plugins": { "SystemBars": { "insetsHandling": "disable" } }
+}

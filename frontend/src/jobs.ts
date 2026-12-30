@@ -17,6 +17,7 @@ import { trackForLang } from "./languages";
 import { clearPartial, loadPartial, loadSettings, loadSubLang, loadSubTrack, savePartial, storageEstimate } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
 import { deleteVideo, loadVideo, saveVideo } from "./videoStore";
+import { APP, holdScreenInApp } from "./native";
 
 export type JobStatus = "queued" | "running" | "stopped" | "needs-file" | "done" | "error";
 
@@ -103,6 +104,7 @@ function silentWavUrl(): string {
 }
 
 async function acquireLock() {
+  if (APP) return holdScreenInApp("jobs", loadSettings().awake);
   try {
     lock?.release().catch(() => {});
     lock = loadSettings().awake ? (await (navigator as any).wakeLock?.request("screen")) ?? null : null;
@@ -131,6 +133,7 @@ function startKeepAlive() {
 }
 
 function stopKeepAlive() {
+  if (APP) holdScreenInApp("jobs", false);
   lock?.release().catch(() => {});
   lock = null;
   try {
@@ -418,19 +421,22 @@ async function runJob(id: string) {
 /* ── keeping the queued files on the device ── */
 
 let saving: Promise<void> = Promise.resolve();
+const ROOM_FOR_MODELS = 700 * 1024 * 1024;
 
 /**
  * Remember the video on this device (so the queue and the library can open it after the app was
  * closed) and make a thumbnail. One file at a time: several movies at once would choke a phone.
  */
-export function keepFileForLater(id: string, file: File) {
+export function keepFileForLater(id: string, file: File): Promise<void> {
   saving = saving.then(async () => {
     try {
       const entry = loadLibrary().find((e) => e.id === id);
       if (!entry) return;
       if (!entry.hasVideo) {
         const est = await storageEstimate();
-        if (!est || file.size < (est.quota - est.usage) * 0.9) {
+        const free = est ? est.quota - est.usage : Infinity;
+        // a film the phone lets us reopen anyway is only copied when that still leaves room for the models
+        if (!(APP && entry.linked) && file.size < (entry.linked ? free - ROOM_FOR_MODELS : free * 0.9)) {
           const ok = await saveVideo(id, file);
           if (!loadLibrary().some((e) => e.id === id)) await deleteVideo(id); // removed while copying
           else upsertEntry({ id, kind: "local", hasVideo: ok, sizeBytes: file.size });
@@ -445,6 +451,7 @@ export function keepFileForLater(id: string, file: File) {
       /* best effort */
     }
   });
+  return saving;
 }
 
 let pumping = false;
@@ -516,7 +523,7 @@ export function enqueue(id: string, file: File, opts: { title?: string } = {}): 
 
 /** Try a stopped or failed job again, fetching the file from this device if needed. */
 export async function retryJob(id: string) {
-  const file = files.get(id) ?? (await loadVideo(id));
+  const file = files.get(id) ?? (await loadVideo(id, true)); // called from a tap: may ask for permission
   if (file) enqueue(id, file);
   else patch(id, { status: "needs-file", error: null, detail: null });
 }

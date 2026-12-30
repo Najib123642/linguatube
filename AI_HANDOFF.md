@@ -40,7 +40,7 @@ React 19 + Vite 6 + TypeScript, no router, no state library (React state + a few
 | Players | `components/VideoPlayer.tsx` (YouTube), `LocalPlayer.tsx` (`<video>`, no native controls) | Both expose `PlayerHandle` from `player.ts`. **Nothing may be drawn over a playing YouTube video.** `VideoPlayer` creates and destroys its own host div. |
 | Words | `useWordInfo.ts`, `api.ts`, `dict.ts`, `data/en-fa.json`, `tts.ts` | Translation, definition, offline dictionary, TTS. |
 | Saved words / review | `contexts/BookmarkContext`, `ProgressContext`, `srs.ts`, `PracticeScreen`, `Dictation` | Flashcards/quiz (Leitner) and writing practice (dictation). |
-| Library/history | `library.ts`, `videoStore.ts` | Gallery videos are stored in IndexedDB. |
+| Library/history | `library.ts`, `videoStore.ts` | Gallery videos are copied to IndexedDB when there is room, and/or linked by a File System Access handle (key `<id>#h`, takes no space). |
 | Auto-subtitles | `jobs.ts`, `whisper.ts`, `whisper.worker.ts`, `models.ts`, `downloads.ts`, `languages.ts`, `asrClean.ts`, `audio/ffmpegExtract.ts` | See below. |
 | API (serverless) | `frontend/api/*.js` | `timedtext`, `translate`, `translate-batch`, `oembed`, `define`, `health`. |
 | i18n | `src/i18n/en.ts`, `fa.ts` | Every new UI string goes in BOTH. |
@@ -84,7 +84,7 @@ Problem the owner hit: a movie with Persian (default) + English audio. Browsers 
 
 Goal: full-length movies (hours, GBs) on a phone or PC, free, offline-capable, no upload.
 
-- **Whisper** runs on-device: `@huggingface/transformers` in a Web Worker, q8, wasm. English videos use `whisper-tiny.en / base.en / small.en` (~40/80/250 MB); every other language uses multilingual `whisper-base / small` (~80/250 MB) with `language` set. Models can be downloaded and deleted in Settings; they stay in Cache Storage `transformers-cache` and the app asks for persistent storage. Recognition quality for Persian and especially Pashto is weak with these small models.
+- **Whisper** runs on-device: `@huggingface/transformers` in a Web Worker, q8, wasm. English videos use `whisper-tiny.en / base.en / small.en` (~40/80/250 MB); every other language uses multilingual `whisper-base / small` (~80/250 MB) with `language` set. Models can be downloaded and deleted in Settings; they stay in Cache Storage `transformers-cache` and the app asks for persistent storage. The library keeps a file only when it arrived whole, so `env.fetch` in the worker is `resumableFetch` (`models.ts`): `.onnx` files are saved in 1 MB pieces in Cache Storage `linguatube-parts-v1`, resumed with `Range` and retried after drops/stalls. The weights **stay as pieces** (`env.customCache = modelStore` reassembles them as a stream), so they are written once and never as one huge file; `downloadedModels()` counts complete pieces, and the worker answers `ready {saved:false}` when the phone did not keep them (Settings says so). The runtime `.wasm` from jsdelivr is only retried, not resumed. Recognition quality for Persian and especially Pashto is weak with these small models.
 - **Clean-up** (`asrClean.ts`): slices are cut at a pause so words are not split; silent-segment and looping text is dropped.
 - **Audio extraction** uses **ffmpeg.wasm** (`@ffmpeg/ffmpeg 0.12.15`, core `0.12.10`, *single-thread* core so no SharedArrayBuffer / COOP-COEP headers are required). The user's `File` is mounted with **WORKERFS** (lazy reads, the file is never copied into RAM) and decoded in **300-second slices** to 16 kHz mono PCM. That is why an 8 GB file works with ~60 MB of JS heap. Containers/codecs like mkv + AC3/DTS decode fine.
 - Files ≤ 60 MB first try the browser's own `decodeAudioData` (120 s slices) and fall back to ffmpeg on failure; larger files go straight to ffmpeg.
@@ -96,6 +96,16 @@ Goal: full-length movies (hours, GBs) on a phone or PC, free, offline-capable, n
 - Vite needs `optimizeDeps.exclude: ["@ffmpeg/ffmpeg","@ffmpeg/util"]`, `worker.format:"es"`; the core is imported with `?url`. The service worker is network-first for pages; hashed `.wasm` files are cache-first in their own cache.
 
 Measured (headless Chromium, sandbox): ffmpeg.wasm decodes ~100–117× real time (300 s of AC3 audio in ~3 s), heap ~60 MB. **Whisper speed on real devices has NOT been measured** (the sandbox cannot reach huggingface.co). Expect Whisper to be far slower than extraction; a 2-hour movie can take a long time on a phone and the tab must stay open with the screen on.
+
+## Android app (`frontend/android/`, Capacitor 8)
+- Same React code. App-only paths are behind `APP` (`src/app.ts`, `VITE_ANDROID=1`); the website does not change. Build: `.github/workflows/android.yml` -> Releases tag `app` (main) or `app-test` (feat/android-app). Phones to support: Galaxy S21 Ultra and A21s; iPhone 12+ uses the website ("Add to Home Screen"), computer installs the website (exe later if wanted).
+- Inside the APK: `whisper-tiny.en` (downloaded from Hugging Face during the build into `dist/models`, served by `modelStore`) and the ONNX engine; default quality "fast". Other models download in the app as on the web.
+- Native (`android/app/src/main/java/com/najib/linguatube/`): `VideoChromeClient` (ACTION_OPEN_DOCUMENT + lasting permission; handle = `{native: uri}`, no copy; reopening needs a tap), `LinguaNativePlugin` (save file, speech, screen on, reopen), API calls go through `CapacitorHttp` to the production site (no CORS needed).
+- Signing: repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` (alias `linguatube`). Without them the build is a throw-away debug build. **Never commit the key; never change it** (users would have to uninstall and lose their data).
+- **Download page** `/download` (`frontend/download/index.html`, `src/download/`): plain DOM, not part of the app build. Android button = `releases/download/app/LinguaTube.apk`; iPhone = Add to Home Screen steps; computer = install prompt. Linked from Settings (website) and, on Android browsers, from the home banner.
+- **In-app updates** (`Updates.java`, `src/updates.ts`, `components/AppUpdate.tsx`; no third-party plugin): the workflow publishes `update.zip` (~1 MB: everything except models and wasm) + `update.json` next to the APK. The app copies the big files out of its own APK (`update-keep.txt`), checks sha256, and starts the new web part on trial: if the page does not call `Native.ready()` (45 s, or a second start) it goes back to the previous one.
+- **Change anything in Java, the manifest or a Capacitor plugin → raise `NATIVE_LEVEL` in BOTH `src/app.ts` and `Updates.java`**, so old installs are told to download the whole APK instead of taking a small update that would break.
+- Not built: Windows exe (the computer installs the website).
 
 ## Testing notes (not in the repo)
 
@@ -155,3 +165,31 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - **Recognition/queue:** pause-aware slicing, repeat/silence clean-up, one retry per slice, clear error reasons, queued files kept on the device. 17 spoken languages with multilingual models; audio language choice stays separate from the subtitle track.
 - **Tested** (throw-away Playwright, fake ASR, stub API): Pixel 7, 360x700 and desktop flows (22 checks each), queue/edit/quiz/English UI/YouTube fallback (16), full screen upright and sideways (10). NOT tested: real model download/recognition, the owner's failing film (cause not reproduced), overnight queue on a real phone, iOS, real YouTube playback.
 - Not built: automatic lyrics search shown in the sample; folder picker (multi-select instead).
+
+### 2026-12-28 (second change) — Claude (Sonnet 5.6): model downloads resume
+- **Why (owner):** a model download that stopped half way started again from zero.
+- See the Whisper bullet above. Settings shows the saved percent and a resume button (and delete), holds a screen wake lock while downloading, and restarts a failed download when internet returns.
+- Tested with a fake local model server (copy of the app with `env.remoteHost` pointed at it): connection cut three times, app reloaded half way then resumed, server away for 6 s; files byte-exact, pieces cleaned (8 checks). NOT tested: the real huggingface.co CDN, a real phone, low storage.
+- On branch `fix/resume-model-download`.
+
+### 2026-12-28 (third change) — Claude (Sonnet 5.6): videos reopen, models kept, text under the video, pull to close
+- **Why (owner):** models he downloaded twice were "not downloaded" after leaving the app; every earlier video asked to be picked from the gallery again; the text view showed one language and had no play/pause; pulling a sheet down did not close it.
+- **Cause (inferred, not confirmed on his phone):** the app deletes neither; large writes (a model as one file, a film copy) most likely fail or are refused by the phone's browser storage, silently. Now: model weights are written once in 1 MB pieces; failures are shown; Settings has a storage card (used/quota, persisted, button for `persist()`).
+- **Videos:** `showOpenFilePicker` where it exists (Chrome Android 132+), handle saved; after a restart the phone may ask once for permission. A linked film is copied only if 700 MB stays free for models. Videos added before this change must be picked once more. Without the picker it behaves as before; a file deleted from the gallery cannot be reopened.
+- **Text view:** non-modal panel under the video with both languages line by line (default), play/pause, ±10 s, current line followed, tap a line to play. Failed line translations are asked again.
+- **Sheets:** close by pulling down (`usePullDown` in `ui/kit.tsx`).
+- **Tested** (throw-away Playwright, fake picker on OPFS, fake ASR, fake model server): 16 new checks, download/resume 11, earlier flows 22 + 16 + 10, tsc + build. NOT tested: the real Android picker and permission dialog, real huggingface.co, a real phone, low storage.
+- Same branch `fix/resume-model-download`; not merged.
+
+### 2026-12-29 — Claude (Sonnet 5.6): Android app
+- **Why (owner):** browser storage does not keep models and videos reliably; he asked for a real app, downloadable from the site, for Android, iPhone and computer. He approved with «بساز».
+- Branch `feat/android-app` (includes the unmerged fixes of `fix/resume-model-download`). See the Android section.
+- **Tested** on an Android 15 emulator (temporary CI branch, removed): app starts; picker + lasting pointer; with airplane mode the bundled model made English subtitles; after force-stop the video reopened without a picker and kept its subtitles; online translation appeared; YouTube player loads (CI address gets YouTube's bot check). Web: earlier 22+16+10+16 checks still pass. NOT tested: a real phone, A21s speed, speech output, saving files, the queue overnight, install over a signed build.
+
+### 2026-12-30 — Claude (Sonnet 5.6): download page, in-app updates, signed app, merged to main
+- **Why (owner):** «push the code so it is complete and I can use all versions». He added the two signing secrets; this was taken as permission to merge `feat/android-app` (with the resume/reopen fixes) into `main`.
+- Added the download page, in-app updates, new icon for the website too (service worker cache v5). The workflow refuses to publish an unsigned app from main.
+- **Tested:** signed CI build; earlier browser checks (66+16+10+16) pass; download page on Android/iPhone/desktop/320px viewports; on an Android 15 emulator (temporary branch `tmp/smoke`, plain-http fake update server): update installs and survives restart, offline subtitles work after it, damaged download refused, missing big file / higher native level asks for the APK, broken update rolls back by itself and after restarts.
+- NOT tested: any real phone (S21 Ultra, A21s, iPhone), updating from the real GitHub release on a phone, installing a new APK over an old one, speech output, saving files, overnight queue.
+- `tmp/smoke` and `tmp/smoke-out` are throw-away branches that could not be deleted from the session (HTTP 403).
+

@@ -1,4 +1,5 @@
 /** Small localStorage helpers: resume position, per-video sync, settings, backup. */
+import { APP, Native } from "./native";
 import type { MultiQuality, Quality } from "./models";
 
 const POS = "linguatube_pos_";
@@ -193,7 +194,7 @@ function phoneWithLittleMemory(): boolean {
 export function loadSettings(): Settings {
   const d: Settings = {
     subSize: "m", autoPause: false, style: "simple", showSubs: true, repeat: false, speed: 1,
-    quality: phoneWithLittleMemory() ? "fast" : "accurate", multi: "light", heard: ["en"],
+    quality: APP || phoneWithLittleMemory() ? "fast" : "accurate", multi: "light", heard: ["en"],
     fill: true, land: true, awake: true,
   };
   try {
@@ -238,6 +239,8 @@ export function buildBackup(): { text: string; keys: number } {
 }
 
 export function downloadText(filename: string, text: string, mime = "text/plain") {
+  // the app cannot "download": the phone asks where to save the file
+  if (APP) return void Native.saveText({ name: filename, mime, text }).catch(() => {});
   const blob = new Blob([text], { type: `${mime};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

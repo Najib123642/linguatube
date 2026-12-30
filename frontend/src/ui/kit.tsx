@@ -23,8 +23,67 @@ export function IconButton({ icon, label, onClick, size = 22, className = "ib", 
   );
 }
 
-export function Sheet({ open, title, onClose, children }: { open: boolean; title?: ReactNode; onClose: () => void; children: ReactNode }) {
+/** Pull a panel down with a finger to close it (only when what is under the finger is scrolled to its top). */
+function usePullDown(ref: React.RefObject<HTMLDivElement | null>, open: boolean, onClose: () => void) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const el = ref.current;
+    if (!open || !el) return;
+    let from: { x: number; y: number } | null = null;
+    let by = 0;
+    const start = (e: TouchEvent) => {
+      from = null;
+      by = 0;
+      if (e.touches.length !== 1) return;
+      for (let n = e.target as HTMLElement | null; n && n !== el; n = n.parentElement) {
+        if (n.scrollTop > 0 || n.tagName === "TEXTAREA" || (n as HTMLInputElement).type === "range") return;
+      }
+      from = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    };
+    const move = (e: TouchEvent) => {
+      if (!from) return;
+      const dy = e.touches[0].clientY - from.y;
+      if (!by && (dy < 8 || dy < Math.abs(e.touches[0].clientX - from.x))) {
+        if (dy < -8) from = null; // scrolling up through the content
+        return;
+      }
+      by = Math.max(0, dy);
+      if (e.cancelable) e.preventDefault();
+      el.style.transition = "none";
+      el.style.transform = `translateY(${by}px)`;
+    };
+    const end = () => {
+      if (!from) return;
+      from = null;
+      el.style.transition = "transform .2s";
+      if (by > 80) {
+        el.style.transform = "translateY(110%)";
+        setTimeout(() => close.current(), 150);
+      } else el.style.transform = "";
+      by = 0;
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: false });
+    el.addEventListener("touchend", end);
+    el.addEventListener("touchcancel", end);
+    return () => {
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+      el.removeEventListener("touchend", end);
+      el.removeEventListener("touchcancel", end);
+    };
+  }, [ref, open]);
+}
+
+export function Sheet({ open, title, onClose, children, className = "", top, modal = true }: {
+  open: boolean; title?: ReactNode; onClose: () => void; children: ReactNode;
+  className?: string; top?: number;
+  /** false: no dimming, what is above stays usable (the video, while reading the text). */
+  modal?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  usePullDown(ref, open, onClose);
   useEffect(() => {
     if (!open) return;
     const before = document.activeElement as HTMLElement | null;
@@ -41,8 +100,8 @@ export function Sheet({ open, title, onClose, children }: { open: boolean; title
   if (!open) return null;
   return (
     <>
-      <div className="scrim" onClick={onClose} role="presentation" />
-      <div className="sheet" role="dialog" aria-modal="true" tabIndex={-1} ref={ref}>
+      {modal && <div className="scrim" onClick={onClose} role="presentation" />}
+      <div className={`sheet ${className}`} style={top === undefined ? undefined : { top }} role="dialog" aria-modal={modal} tabIndex={-1} ref={ref}>
         <i className="grab" aria-hidden="true" />
         {title && <h3>{title}</h3>}
         <div className="sheet-body">{children}</div>

@@ -1,7 +1,7 @@
 /** The bottom sheets of the player and of adding videos. Each one stays mounted only while open. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TranscriptItem } from "../types";
-import { RTL_LANGS, TRANSLATION_LANGS } from "../types";
+import { TRANSLATION_LANGS } from "../types";
 import { probeAudioTracks, type AudioTrackInfo } from "../audio/ffmpegExtract";
 import { langName, langOfTag, trackForLang } from "../languages";
 import { MODEL_MB, modelFor } from "../models";
@@ -313,12 +313,18 @@ export function ImportSheet({ onText, onFile, onClose }: { onText: (text: string
 type Mode = "src" | "tr" | "both";
 
 /** The whole text: original, translation, or both line by line. */
-export function TextSheet({ transcript, translations, targetLang, sourceLang, fileBase, onClose }: {
+export function TextSheet({ transcript, translations, targetLang, sourceLang, fileBase, current, playing, onToggle, onSkip, onLine, onClose }: {
   transcript: TranscriptItem[];
   translations: string[];
   targetLang: string;
   sourceLang: string;
   fileBase: string;
+  /** Line being spoken, -1 before the first. */
+  current: number;
+  playing: boolean;
+  onToggle: () => void;
+  onSkip: (seconds: number) => void;
+  onLine: (index: number) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -326,9 +332,19 @@ export function TextSheet({ transcript, translations, targetLang, sourceLang, fi
   const same = targetLang === sourceLang;
   const [mode, setMode] = useState<Mode>(same ? "src" : "both");
   const [copied, setCopied] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const touched = useRef(0);
   const done = translations.filter(Boolean).length;
   const n = transcript.length;
   const langLabel = TRANSLATION_LANGS.find((l) => l.code === targetLang)?.labelNative ?? targetLang;
+
+  // start just under the video, so it can be watched while reading
+  const [top] = useState(() => {
+    const root = document.querySelector(".ou")?.getBoundingClientRect();
+    const video = document.querySelector(".ou .vcard")?.getBoundingClientRect();
+    if (!root || !video || !video.height) return undefined;
+    return Math.round(Math.min(video.bottom - root.top + 6, root.height * 0.46));
+  });
 
   const text = useMemo(() => {
     const src = transcript.map((x) => x.text);
@@ -336,6 +352,14 @@ export function TextSheet({ transcript, translations, targetLang, sourceLang, fi
     if (mode === "tr") return transcript.map((_, i) => translations[i] || "").join("\n");
     return src.map((line, i) => (translations[i] ? `${line}\n${translations[i]}` : line)).join("\n\n");
   }, [mode, transcript, translations]);
+
+  // follow the line being spoken, unless the reader has just scrolled away
+  useEffect(() => {
+    const box = list.current;
+    const el = box?.querySelector<HTMLElement>(`[data-t="${Math.max(0, current)}"]`);
+    if (!box || !el || Date.now() - touched.current < 4000) return;
+    box.scrollTo({ top: Math.max(0, el.offsetTop - box.offsetTop - box.clientHeight * 0.3), behavior: "smooth" });
+  }, [current, mode]);
 
   const copy = async () => {
     try {
@@ -349,10 +373,32 @@ export function TextSheet({ transcript, translations, targetLang, sourceLang, fi
   const suffix = mode === "src" ? sourceLang : mode === "tr" ? targetLang : `${sourceLang}-${targetLang}`;
 
   return (
-    <Sheet open title={t.fullText} onClose={onClose}>
+    <Sheet open className="text-sheet" modal={false} top={top} onClose={onClose}>
+      <div className="tplay" dir="ltr">
+        <button type="button" className="ib" onClick={() => onSkip(-10)} aria-label={t.back10}><Icon name="skip-back" size={20} /></button>
+        <button type="button" className="ib main" onClick={onToggle} aria-label={t.playPause}><Icon name={playing ? "pause" : "play"} size={22} /></button>
+        <button type="button" className="ib" onClick={() => onSkip(10)} aria-label={t.forward10}><Icon name="skip-forward" size={20} /></button>
+        <button type="button" className="ib close" onClick={onClose} aria-label={t.close}><Icon name="x" size={20} /></button>
+      </div>
       {!same && <Seg label={t.fullText} value={mode} onChange={setMode} options={[["src", langName(sourceLang)], ["tr", langLabel], ["both", t.ftBoth]]} />}
       {!same && mode !== "src" && done < n && <p className="hint" role="status">{fill(t.ftProgress, { done: num(done), n: num(n) })}</p>}
-      <pre className="fulltext" dir={mode === "tr" && RTL_LANGS.has(targetLang) ? "rtl" : "auto"} data-testid="fulltext-body">{text}</pre>
+      <div className="tlines" ref={list} data-testid="fulltext-body" onTouchMove={() => (touched.current = Date.now())} onWheel={() => (touched.current = Date.now())}>
+        {transcript.map((item, i) => (
+          <button
+            type="button"
+            key={i}
+            data-t={i}
+            className={i === current ? "cur" : ""}
+            onClick={() => {
+              touched.current = 0;
+              onLine(i);
+            }}
+          >
+            {mode !== "tr" && <span dir="auto">{item.text}</span>}
+            {mode !== "src" && translations[i] && <span className="tr" dir="auto">{translations[i]}</span>}
+          </button>
+        ))}
+      </div>
       <div className="two">
         <button type="button" className="black" onClick={copy}>{copied ? t.ftCopied : t.ftCopy}</button>
         <button type="button" className="soft" onClick={() => downloadText(`${safeFileName(fileBase)}-${suffix}.txt`, text, "text/plain")}>{t.ftDownload}</button>
