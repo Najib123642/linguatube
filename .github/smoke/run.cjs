@@ -46,7 +46,7 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     await sleep(3000);
     return page;
   };
-  const step = async (name, run) => { try { await run(); } catch (e) { ok(name, false, String(e.message || e).slice(0, 500)); await shot("x-" + name).catch(() => {}); } };
+  const step = async (name, run) => { try { if (page) { for (let i = 0; i < 2 && (await page.locator(".sheet").count()); i++) { await page.keyboard.press("Escape"); await sleep(700); } } await run(); } catch (e) { ok(name, false, String(e.message || e).slice(0, 500)); await shot("x-" + name).catch(() => {}); } };
   let page;
   const serve = (n) => fs.copyFileSync(`/tmp/upd/${n}.json`, "/tmp/upd/update.json");
   const body = () => page.locator("body").innerText().catch(() => "");
