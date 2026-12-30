@@ -41,7 +41,7 @@ React 19 + Vite 6 + TypeScript, no router, no state library (React state + a few
 | Words | `useWordInfo.ts`, `api.ts`, `dict.ts`, `data/en-fa.json`, `tts.ts` | Translation, definition, offline dictionary, TTS. |
 | Saved words / review | `contexts/BookmarkContext`, `ProgressContext`, `srs.ts`, `PracticeScreen`, `Dictation` | Flashcards/quiz (Leitner) and writing practice (dictation). |
 | Library/history | `library.ts`, `videoStore.ts` | Gallery videos are copied to IndexedDB when there is room, and/or linked by a File System Access handle (key `<id>#h`, takes no space). |
-| Auto-subtitles | `jobs.ts`, `whisper.ts`, `whisper.worker.ts`, `models.ts`, `downloads.ts`, `languages.ts`, `asrClean.ts`, `audio/ffmpegExtract.ts` | See below. |
+| Auto-subtitles | `jobs.ts`, `whisper.ts`, `whisper.worker.ts`, `models.ts`, `downloads.ts`, `languages.ts`, `asrClean.ts`, `modelFiles.ts`, `redo.ts`, `components/MakeSheet.tsx`, `audio/ffmpegExtract.ts` | See below. |
 | API (serverless) | `frontend/api/*.js` | `timedtext`, `translate`, `translate-batch`, `oembed`, `define`, `health`. |
 | i18n | `src/i18n/en.ts`, `fa.ts` | Every new UI string goes in BOTH. |
 
@@ -99,7 +99,9 @@ Measured (headless Chromium, sandbox): ffmpeg.wasm decodes ~100–117× real tim
 
 ## Android app (`frontend/android/`, Capacitor 8)
 - Same React code. App-only paths are behind `APP` (`src/app.ts`, `VITE_ANDROID=1`); the website does not change. Build: `.github/workflows/android.yml` -> Releases tag `app` (main) or `app-test` (feat/android-app). Phones to support: Galaxy S21 Ultra and A21s; iPhone 12+ uses the website ("Add to Home Screen"), computer installs the website (exe later if wanted).
-- Inside the APK: `whisper-tiny.en` (downloaded from Hugging Face during the build into `dist/models`, served by `modelStore`) and the ONNX engine; default quality "fast". Other models download in the app as on the web.
+- Inside the APK: `whisper-tiny.en` (downloaded from Hugging Face during the build into `dist/models`, served by `modelStore`) and the ONNX engine; default quality "fast". Other models are downloaded by the app itself (below).
+- **Speech models in the app** (`Models.java`, `src/modelFiles.ts`): saved under `getFilesDir()/models/<model>/…`, so Android never evicts them; downloads resume with `Range` from `<file>.part`. The page reads them through Capacitor's `_capacitor_file_` route, **which only serves `getFilesDir()`, the cache and external storage** (not `no_backup/`). Excluded from backups (`res/xml`). Models an older app left in Cache Storage are moved over at start; the cached copy is removed on a later start.
+- `@huggingface/transformers` is pinned (`4.4.0`): CI has no lockfile, and a newer version silently changed cache names.
 - Native (`android/app/src/main/java/com/najib/linguatube/`): `VideoChromeClient` (ACTION_OPEN_DOCUMENT + lasting permission; handle = `{native: uri}`, no copy; reopening needs a tap), `LinguaNativePlugin` (save file, speech, screen on, reopen), API calls go through `CapacitorHttp` to the production site (no CORS needed).
 - Signing: repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` (alias `linguatube`). Without them the build is a throw-away debug build. **Never commit the key; never change it** (users would have to uninstall and lose their data).
 - **Download page** `/download` (`frontend/download/index.html`, `src/download/`): plain DOM, not part of the app build. Android button = `releases/download/app/LinguaTube.apk`; iPhone = Add to Home Screen steps; computer = install prompt. Linked from Settings (website) and, on Android browsers, from the home banner.
@@ -193,3 +195,11 @@ Handy facts: `npx tsc -b` must pass; `npm run build` in `frontend/`; commits end
 - NOT tested: any real phone (S21 Ultra, A21s, iPhone), updating from the real GitHub release on a phone, installing a new APK over an old one, speech output, saving files, overnight queue.
 - `tmp/smoke` and `tmp/smoke-out` are throw-away branches that could not be deleted from the session (HTTP 403).
 
+### 2026-12-30 (second change) — Claude (Sonnet 5.6): choices before extracting, recognise again, models kept by the app
+- **Why (owner):** «when I extract text I want a list: which speech model, which language model, which language, translate to what»; a «تشخیص دوباره» option for a bad subtitle; downloaded models must never be deleted; in the app models got lost and half downloads restarted from zero. He asked to fix and publish at once.
+- `MakeSheet` opens before every extraction (single, several, again): sound track, spoken language, speech model (there is no separate translation model to choose), translate to / none, line length, screen on. 
+- «تشخیص دوباره»: whole text (More menu; the old text is kept in `linguatube_prev_<id>`, with compare and go back) and one sentence (edit sheet; only that part is heard again). Local videos only.
+- Native model storage with resume (see Android section). `NATIVE_LEVEL` 2: old installs must download the whole APK once.
+- **Memory:** the 250 MB models peak at about 3.5 GB while working, whatever the ONNX session options (arena off, no optimisation, no prepacking were all measured). On a 4 GB device Android kills the app. So with `deviceMemory <= 4` the sheets warn and never pick them for another try (`isHeavy`, `lowMemory` in `models.ts`).
+- **Tested:** browser checks 25+66+16+10+16 with a fake speech model; Android 15 emulator, real models from Hugging Face: install over the previous app, model moved and kept after wiping the web cache, app killed mid-download resumes at the same byte, internet off/on, files match Hugging Face sha256, offline extraction and both «again» paths.
+- NOT tested: any real phone, A21s speed/memory with the 250 MB models, download while the app is in the background for long, a half download started by the previous app (it starts that file once more from zero).
