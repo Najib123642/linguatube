@@ -24,7 +24,15 @@ const rss = () => Math.round(execSync("ps -A -o rss=,args=").toString().split("\
   page.on("pageerror", (e) => say("PAGEERROR " + String(e).slice(0, 200)));
   page.on("console", (m) => ["error", "warning"].includes(m.type()) && say("console " + m.text().slice(0, 200)));
   page.on("crash", () => say("PAGE CRASHED"));
+  const asked = [];
+  ctx.on("request", (r) => /\/models\/|huggingface/.test(r.url()) && r.method() === "GET" && asked.push(r.url().replace("http://localhost:4300", "")));
   await page.goto("http://localhost:4300/"); await page.waitForTimeout(1500);
+  const kept = () => page.evaluate(async () => (await (await caches.open("transformers-cache")).keys()).map((k) => k.url.split("huggingface.co/Xenova/")[1]));
+  const t = Date.now();
+  while (Date.now() - t < 240000 && !(await kept().catch(() => [])).some((u) => u?.includes("encoder"))) await page.waitForTimeout(2000);
+  await page.waitForTimeout(8000);
+  say(`ready by itself after ${Math.round((Date.now() - t) / 1000)}s, kept: ${JSON.stringify(await kept())}`);
+  say(`asked: ${JSON.stringify([...new Set(asked)])}`);
   await page.setInputFiles("[data-testid=pick-many]", ["/tmp/a.mp4", "/tmp/b.mp4"]); await page.waitForTimeout(2500);
   say("sheet: " + (await page.locator(".sheet").innerText().catch(() => "none")).replace(/\n/g, " | "));
   await page.click(".sheet .start");
@@ -33,7 +41,7 @@ const rss = () => Math.round(execSync("ps -A -o rss=,args=").toString().split("\
     const s = await page.evaluate(() => ({
       jobs: JSON.parse(localStorage.getItem("linguatube_jobs") || "[]").map((j) => [j.title, j.status, j.error, j.detail]),
       shown: [...document.querySelectorAll(".status span, .q small, .lib .pct, .pct")].map((e) => e.textContent).join(" / "),
-      bar: document.querySelector(".bar2 u")?.style.width || "",
+      bar: document.querySelector(".q.run .bar2 u, .status .bar2 u")?.style.width || "",
     })).catch((e) => ({ err: e.message.slice(0, 100) }));
     const now = JSON.stringify(s);
     if (now !== last) say(`+${((Date.now() - t0) / 1000).toFixed(0)}s ${now} rss=${rss()}MB`);

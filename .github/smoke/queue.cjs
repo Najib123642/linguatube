@@ -64,18 +64,18 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
   const airplane = async (on) => { adb(`shell cmd connectivity airplane-mode ${on ? "enable" : "disable"}`); await sleep(on ? 3000 : 9000); };
 
   const pick = async (file) => {
-    await page.click(".top .ttl"); await sleep(1200);
-    if (!(await page.locator(".black.wide >> text=ویدیو").count())) { await page.keyboard.press("Escape"); await sleep(600); await page.click(".nav button >> nth=0"); await sleep(1000); }
-    await shot("pick-" + file);
-    await page.locator("button >> text=/گالری|ویدیو/").first().click(); await sleep(5000);
+    await page.click('.top button[aria-label="ویدیوی تازه"]'); await sleep(1200);
+    await page.locator(".sheet .item").first().click(); await sleep(5000);
     const rx = new RegExp("^" + file.replace(".", "\\.") + "$");
     if (!(await tapUi(rx, 4000))) { await tapUi(/^Show roots$/); await sleep(1500); await tapUi(/^Downloads?$/); await sleep(2500); await tapUi(rx); }
     await sleep(6000);
+    await shot("pick-" + file);
   };
   const state = () => page.evaluate(() => ({
     jobs: JSON.parse(localStorage.getItem("linguatube_jobs") || "[]").map((j) => [j.title, j.status, j.error, j.detail, j.attempts]),
     lines: Object.keys(localStorage).filter((k) => /transcript|partial/.test(k)).map((k) => [k.slice(-40), (localStorage.getItem(k) || "").length]),
-    status: document.querySelector(".status")?.innerText || "",
+    status: document.querySelector(".status span")?.textContent || "",
+    bar: document.querySelector(".status .bar2 u")?.style.width || "",
   }));
   const start = async () => {
     await page.locator(".none .black").first().click(); await sleep(3000);
@@ -86,7 +86,7 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     const t0 = Date.now(); let last = "";
     while (Date.now() - t0 < ms) {
       const s = await state().catch((e) => ({ err: String(e.message).slice(0, 150) }));
-      const now = JSON.stringify([s.jobs, s.status, s.err]);
+      const now = JSON.stringify([s.jobs, s.status, s.bar, s.err]);
       if (now !== last) say(`${label} +${Math.round((Date.now() - t0) / 1000)}s ${now}  pid=${adb(`shell pidof ${PKG}`).trim()}`);
       last = now;
       if (s.jobs && s.jobs.length >= 2 && s.jobs.every((j) => j[1] === "done" || j[1] === "error")) return s;
