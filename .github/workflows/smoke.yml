@@ -20,7 +20,7 @@ jobs:
       - name: Website with real models
         run: |
           mkdir -p /tmp/smoke-out /tmp/pw
-          (cd frontend && npm install --no-audit --no-fund >/dev/null && HOST_MODELS=1 npm run build | grep -i model; ls -R dist/models)
+          (cd frontend && npm install --no-audit --no-fund >/dev/null && HOST_MODELS=1 npm run build > build.log && ls -R dist/models)
           sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
           bash .github/smoke/videos.sh
           (cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null && npx playwright install --with-deps chromium >/dev/null)
