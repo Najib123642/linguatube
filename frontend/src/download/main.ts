@@ -11,9 +11,10 @@ interface InstallEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 
-// Opened from the icon this page just installed: go to the app itself.
+// Opened from the icon this page just installed (nothing led here): go to the app itself.
+// Reached by a link inside the installed app, the page must stay.
 const installed = window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
-if (installed) window.location.replace("/");
+if (installed && !document.referrer) window.location.replace("/");
 
 const en = localStorage.getItem("linguatube_lang") === "en";
 if (en) {

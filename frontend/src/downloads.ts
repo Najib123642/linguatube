@@ -1,6 +1,7 @@
 /** Model downloads started from Settings; they carry on while other screens are open. */
 import { useSyncExternalStore } from "react";
-import { deleteModel, downloadedModels, keepStorage, partialModels } from "./models";
+import { HOSTED, MODELS, deleteModel, downloadedModels, keepStorage, ownCopy, partialModels, modelUrl } from "./models";
+import { loadSettings } from "./storage";
 import { APP, holdScreenInApp } from "./native";
 import { appModels, deleteAppModel, ensureModel, moveOldModels } from "./modelFiles";
 
@@ -98,15 +99,26 @@ async function holdScreen() {
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void holdScreen());
 window.addEventListener("online", () => Object.keys(state.failed).forEach((m) => state.failed[m] === "net" && void startDownload(m)));
 
+const cancels = new Map<string, () => void>();
+
+/** A video is about to use this model: its own worker takes over the download, so two never write at once. */
+export function stopDownload(model: string) {
+  cancels.get(model)?.();
+}
+
 export async function startDownload(model: string) {
   if (state.busy[model] !== undefined) return;
   set({ busy: { ...state.busy, [model]: state.partial[model] ?? 0 }, failed: without(state.failed, model) });
   void holdScreen();
   try {
-    await downloadModel(model, (p) => set({ busy: { ...state.busy, [model]: Math.min(99, Math.round(p)) } })).done;
+    const task = downloadModel(model, (p) => set({ busy: { ...state.busy, [model]: Math.min(99, Math.round(p)) } }));
+    cancels.set(model, task.cancel);
+    await task.done;
   } catch (e) {
-    set({ failed: { ...state.failed, [model]: /not-saved|quota/.test((e as Error).message) ? "space" : "net" } });
+    const why = (e as Error).message;
+    if (why !== "cancelled") set({ failed: { ...state.failed, [model]: /not-saved|quota/.test(why) ? "space" : "net" } });
   }
+  cancels.delete(model);
   set({ busy: without(state.busy, model) });
   void holdScreen();
   await refreshDownloads();
@@ -118,8 +130,25 @@ export async function removeDownload(model: string) {
   await refreshDownloads();
 }
 
+/* The website brings its English model along: get it ready by itself, so nobody has to choose one first. */
+const AUTO_KEY = "linguatube_auto_model";
+
+async function getReady() {
+  const model = MODELS[loadSettings().quality];
+  if (!HOSTED.includes(model) || state.done.has(model) || !navigator.onLine) return;
+  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+  const source = modelUrl(model, "config.json");
+  if ((await ownCopy(source)) === source) return; // this site has no copy of its own
+  // a phone that cannot manage it must not try again on every visit
+  const tries = Number(localStorage.getItem(AUTO_KEY)) || 0;
+  if (tries >= 5) return;
+  localStorage.setItem(AUTO_KEY, String(tries + 1));
+  await startDownload(model);
+  if (state.done.has(model)) localStorage.removeItem(AUTO_KEY);
+}
+
 void refreshDownloads().then(async () => {
-  if (!APP) return;
+  if (!APP) return void setTimeout(() => void getReady().catch(() => {}), 4000);
   // models an earlier version kept in the web view's cache move into the app's own folder
   await moveOldModels().catch(() => {});
   await refreshDownloads();

@@ -21,12 +21,13 @@ export function errorText(t: T, code: string | null): string {
 }
 
 export function runningText(t: T, job: Job, num: (x: string | number) => string): string {
-  const pct = num(Math.round(job.progress * 100));
-  if (job.engine) return t.genEngine;
+  // one number for the whole job, shown in every step
+  const pct = num(Math.floor(job.progress * 100));
+  if (job.engine) return fill(t.genEngine, { p: pct });
   if (job.phase === "downloading") return fill(t.genDownloading, { p: pct });
   if (job.phase === "transcribing") {
     const eta = job.etaSeconds != null ? ` · ${fill(t.genEta, { t: num(formatEta(job.etaSeconds)) })}` : "";
     return fill(t.genTranscribing, { p: pct }) + eta;
   }
-  return t.genDecoding;
+  return fill(t.genDecoding, { p: pct });
 }
