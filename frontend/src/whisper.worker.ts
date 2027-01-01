@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { pipeline, env } from "@huggingface/transformers";
+import { pipeline, env, WhisperTextStreamer } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
 import { cleanItems } from "./asrClean";
 import { downloadedModels, isStored, modelStore, resumableFetch, setStoredFiles, type StoredFiles } from "./models";
@@ -59,12 +59,28 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
     if (msg.type === "chunk") {
       const transcriber = await getAsr(model);
       const offset = msg.offset;
-      const sliceEnd = offset + msg.audio.length / 16000;
+      const seconds = msg.audio.length / 16000;
+      const sliceEnd = offset + seconds;
+
+      // how far into this piece the model has got: it works through 30 s windows that step 20 s
+      let windows = 0;
+      const tell = (at: number) =>
+        self.postMessage({ type: "heard", id: msg.id, share: Math.min(1, Math.min(seconds, windows * 20 + at) / seconds) });
+      const streamer = new WhisperTextStreamer(transcriber.tokenizer, {
+        on_chunk_start: tell,
+        on_chunk_end: tell,
+        callback_function: () => {},
+        on_finalize: () => {
+          windows++;
+          tell(0);
+        },
+      });
 
       const out: any = await transcriber(msg.audio, {
         chunk_length_s: 30,
         stride_length_s: 5,
         return_timestamps: true,
+        streamer,
         // without this a multilingual model assumes English
         ...(msg.language ? { language: msg.language, task: "transcribe" } : {}),
       });

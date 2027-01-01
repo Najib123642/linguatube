@@ -42,6 +42,24 @@ export function lowMemory(): boolean {
 export const modelFor = (lang: string, quality: Quality, multi: MultiQuality) =>
   lang === "en" ? MODELS[quality] : MULTI_MODELS[multi];
 
+/** The English models the website brings with it (the build puts them under /models, see vite.config.ts). */
+export const HOSTED: string[] = [MODELS.fast, MODELS.accurate];
+
+/** The website's own copy of this model file, if it has one. */
+export async function ownCopy(url: string): Promise<string> {
+  if (APP) return url;
+  const m = url.match(/huggingface\.co\/(.+?)\/resolve\/main\/([^?]+)/);
+  if (!m || !HOSTED.includes(m[1])) return url;
+  const own = `${self.location.origin}/models/${m[1]}/${m[2]}`;
+  try {
+    const res = await fetch(own, { method: "HEAD" });
+    // a missing file comes back as the app's own page
+    return res.ok && !res.headers.get("content-type")?.includes("text/html") ? own : url;
+  } catch {
+    return url;
+  }
+}
+
 /** The cache transformers.js fills. The service worker must never delete it. */
 const CACHE = "transformers-cache";
 const PARTS = ["encoder_model_quantized.onnx", "decoder_model_merged_quantized.onnx"];
@@ -210,8 +228,9 @@ function totalSize(res: Response, from: number): number {
 
 /** `fetch` for the speech library: large files resume, everything else is just retried. */
 export async function resumableFetch(input: string | URL, init?: RequestInit): Promise<Response> {
-  const url = String(input);
-  const plain = () => patiently(() => fetch(input, init), 4);
+  const url = String(input); // what the pieces are saved under
+  const source = await ownCopy(url); // where they come from
+  const plain = () => patiently(() => fetch(source === url ? input : source, init), 4);
   const method = init?.method ?? "GET";
   if (method !== "GET" || !/^https?:/.test(url) || !BIG.test(url) || new Headers(init?.headers).has("range")) return plain();
   let cache: Cache;
@@ -237,7 +256,7 @@ export async function resumableFetch(input: string | URL, init?: RequestInit): P
   };
   const request = (from: number) => {
     abort = new AbortController();
-    return timed(fetch(url, { headers: { Range: `bytes=${from}-` }, cache: "no-store", signal: abort.signal }));
+    return timed(fetch(source, { headers: { Range: `bytes=${from}-` }, cache: "no-store", signal: abort.signal }));
   };
   const forget = async () => {
     for (const p of stored) await cache.delete(p.key);

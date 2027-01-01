@@ -30,7 +30,7 @@ const allowed = (lang: string) =>
 function ModelList({ lang, value, onChange }: { lang: string; value: string; onChange: (model: string) => void }) {
   const { t } = useI18n();
   const num = useNum();
-  const { done } = useDownloads();
+  const { done, busy } = useDownloads();
   const names: Record<string, string> = {
     [MODELS.fast]: t.genFast,
     [MODELS.accurate]: t.genAccurate,
@@ -44,7 +44,7 @@ function ModelList({ lang, value, onChange }: { lang: string; value: string; onC
       <span className="model">
         <span>{names[model]}</span>
         <small>
-          <bdi>{num(MODEL_MB[model])} MB</bdi> · {done.has(model) ? t.modelReady : t.modelGet}
+          <bdi>{num(MODEL_MB[model])} MB</bdi> · {done.has(model) ? t.modelReady : busy[model] !== undefined ? <bdi>{num(busy[model])}%</bdi> : t.modelGet}
         </small>
       </span>
     </button>

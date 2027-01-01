@@ -12,13 +12,15 @@ import type { TranscriptItem } from "./types";
 import type { AudioSource, AudioTrackInfo } from "./audio/ffmpegExtract";
 import { SAMPLE_RATE, SMALL_BYTES, decodeAudio, memorySource, type WhisperPhase } from "./whisper";
 import { quietCut, splitShort } from "./asrClean";
-import { isMultilingual, keepStorage, modelFor, type MultiQuality, type Quality, type StoredFiles } from "./models";
-import { ensureModel, filesFor } from "./modelFiles";
+import { downloadedModels, isMultilingual, keepStorage, modelFor, type MultiQuality, type Quality, type StoredFiles } from "./models";
+import { appModels, ensureModel, filesFor } from "./modelFiles";
 import { trackForLang } from "./languages";
+import { stopDownload } from "./downloads";
 import { clearPartial, loadPartial, loadSettings, loadSubLang, loadSubTrack, savePartial, storageEstimate } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
-import { deleteVideo, loadVideo, saveVideo } from "./videoStore";
+import { deleteVideo, dropCopy, loadVideo, saveVideo } from "./videoStore";
 import { APP, holdScreenInApp } from "./native";
+import { BUNDLED_MODEL } from "./app";
 
 export type JobStatus = "queued" | "running" | "stopped" | "needs-file" | "done" | "error";
 
@@ -179,7 +181,8 @@ let modelReady = false;
 let workerFailed = false;
 let workerError = "";
 let seq = 0;
-const waiters = new Map<number, { resolve: (v: TranscriptItem[]) => void; reject: (e: Error) => void }>();
+const waiters = new Map<number, { resolve: (v: TranscriptItem[]) => void; reject: (e: Error) => void; heard: (share: number) => void }>();
+let silent = 0; // how long the worker has said nothing, in 5 s steps
 let currentId: string | null = null;
 let runToken = 0;
 
@@ -209,11 +212,14 @@ function ensureWorker(model: string, files?: StoredFiles) {
   workerModel = model;
   w.onmessage = (e: MessageEvent) => {
     const msg = e.data;
+    silent = 0;
     if (msg.type === "download") {
-      if (!modelReady && currentId) patchRunning(currentId, (j) => (j.phase === "error" ? {} : { phase: "downloading", progress: msg.progress / 100 }));
+      if (!modelReady && currentId) downloading(currentId, msg.progress);
     } else if (msg.type === "ready") {
       modelReady = true;
-      if (currentId) patchRunning(currentId, (j) => (j.phase === "downloading" ? { phase: "transcribing", progress: 0 } : {}));
+      if (currentId) patchRunning(currentId, (j) => (j.phase === "downloading" ? { phase: "transcribing" } : {}));
+    } else if (msg.type === "heard") {
+      waiters.get(msg.id)?.heard(msg.share);
     } else if (msg.type === "chunk-done") {
       const x = waiters.get(msg.id);
       waiters.delete(msg.id);
@@ -240,13 +246,46 @@ function patchRunning(id: string, f: (j: Job) => Partial<Job>) {
   if (Object.keys(p).length) patch(id, p);
 }
 
-function transcribe(audio: Float32Array, offset: number, language?: string): Promise<TranscriptItem[]> {
+function transcribe(audio: Float32Array, offset: number, language: string | undefined, heard: (share: number) => void): Promise<TranscriptItem[]> {
   return new Promise((resolve, reject) => {
     if (!worker || workerFailed) return reject(new Error(workerError || "model"));
     const id = ++seq;
-    waiters.set(id, { resolve, reject });
+    // A worker that runs out of memory can stop answering without any error: do not wait for ever.
+    // Counted in timer steps, so time the phone spent asleep does not count.
+    silent = 0;
+    const watch = setInterval(() => {
+      if (++silent < 96) return; // 8 minutes without a word
+      workerFailed = true;
+      workerError = "worker-crash";
+      worker?.terminate();
+      failAll(workerError);
+    }, 5000);
+    waiters.set(id, {
+      resolve: (v) => (clearInterval(watch), resolve(v)),
+      reject: (e) => (clearInterval(watch), reject(e)),
+      heard,
+    });
     worker.postMessage({ type: "chunk", id, audio, offset, language }, [audio.buffer]);
   });
+}
+
+/* ── one percentage per job, only ever forwards ── */
+
+/** `at`: the number shown (0..1). Between reports it creeps toward `ceiling`. `share`: the part of the bar the model download takes. */
+const meter = { at: 0, ceiling: 0, share: 0, fetch: false };
+
+function advance(id: string, value: number) {
+  meter.at = Math.max(meter.at, Math.min(0.99, value));
+  const shown = Math.floor(meter.at * 100) / 100;
+  patchRunning(id, (j) => (shown > j.progress ? { progress: shown } : {}));
+}
+
+function downloading(id: string, percent: number) {
+  if (!meter.fetch) return; // the model is already on the device: nothing to tell
+  meter.share = 0.3;
+  patchRunning(id, (j) => (j.phase === "error" || j.phase === "downloading" ? {} : { phase: "downloading" }));
+  advance(id, (meter.share * percent) / 100);
+  meter.ceiling = Math.max(meter.ceiling, meter.at);
 }
 
 /* ── running one job ── */
@@ -290,20 +329,26 @@ async function runJob(id: string) {
   const hasText = (loadCachedTranscript(id) ?? []).length > 0;
   let from = part && hasText ? part.doneUntil : 0;
   if (hasText && !part) saveCachedTranscript(id, []); // no progress marker: start clean
-  patch(id, { status: "running", phase: "decoding", progress: 0, etaSeconds: null, engine: false, error: null, detail: null, attempts: job.attempts + 1, doneUntil: from, total: part?.total ?? 0 });
+  const startAt = part && from && part.total ? from / part.total : 0;
+  Object.assign(meter, { at: startAt, ceiling: startAt + 0.03, share: 0, fetch: false });
+  patch(id, { status: "running", phase: "decoding", progress: Math.floor(startAt * 100) / 100, etaSeconds: null, engine: false, error: null, detail: null, attempts: job.attempts + 1, doneUntil: from, total: part?.total ?? 0 });
   let source: AudioSource | null = null;
 
   try {
     // an English-only model cannot write another language, whatever was chosen before
     const model = job.model && (job.lang === "en" || isMultilingual(job.model)) ? job.model : modelFor(job.lang, job.quality, job.multi);
     const language = isMultilingual(model) ? job.lang : undefined;
+    const here = model === BUNDLED_MODEL || (await downloadedModels()).has(model) || (APP && (await appModels()).done.includes(model));
+    if (!alive()) return;
+    meter.fetch = !here;
+    if (!APP) stopDownload(model);
     let own: StoredFiles = {};
     if (APP) {
       modelWait = new AbortController();
-      await ensureModel(model, (p) => patchRunning(id, () => ({ phase: "downloading", progress: p / 100 })), modelWait.signal);
+      await ensureModel(model, (p) => downloading(id, p), modelWait.signal);
       own = await filesFor(model);
       if (!alive()) return;
-      patch(id, { phase: "decoding", progress: 0 });
+      patch(id, { phase: "decoding" });
     }
     ensureWorker(model, own);
     if (modelReady) patch(id, { phase: "decoding" });
@@ -352,15 +397,27 @@ async function runJob(id: string) {
         return source.get(at, len);
       }
     };
+    /** Where a moment of the video sits on the bar. */
+    const onBar = (seconds: number) => meter.share + (1 - meter.share) * Math.min(1, seconds / (total || Infinity));
     /** Speech to text for one piece, retried once with a fresh worker. */
     const hear = async (audio: Float32Array, offset: number): Promise<TranscriptItem[]> => {
+      const seconds = audio.length / SAMPLE_RATE;
+      // the next report comes within one 20 s window: the number may creep that far, not past it
+      const reach = (at: number) => (meter.ceiling = onBar(offset + Math.min(seconds, at + 18)));
+      reach(0);
+      const heard = (share: number) => {
+        if (!alive()) return;
+        patchRunning(id, (j) => (j.phase === "transcribing" ? {} : { phase: "transcribing" }));
+        advance(id, onBar(offset + share * seconds));
+        reach(share * seconds);
+      };
       try {
-        return await transcribe(audio.slice(), offset, language);
+        return await transcribe(audio.slice(), offset, language, heard);
       } catch (e) {
         if (!alive()) throw e;
         killWorker();
         ensureWorker(model);
-        return transcribe(audio.slice(), offset, language);
+        return transcribe(audio.slice(), offset, language, heard);
       }
     };
 
@@ -412,7 +469,8 @@ async function runJob(id: string) {
       const tot = total ?? doneTo;
       savePartial(id, { doneUntil: doneTo, total: tot });
       upsertEntry({ id, kind: "local", lines: (loadCachedTranscript(id) ?? []).length });
-      patch(id, { phase: "transcribing", progress: total ? Math.min(1, doneTo / total) : 0, etaSeconds: eta, engine: false, attempts: 0, doneUntil: doneTo, total: tot });
+      patch(id, { phase: "transcribing", etaSeconds: eta, engine: false, attempts: 0, doneUntil: doneTo, total: tot });
+      advance(id, onBar(doneTo));
       if (!more) break;
     }
 
@@ -425,6 +483,7 @@ async function runJob(id: string) {
     } else {
       patch(id, { status: "done", phase: "idle", progress: 1, etaSeconds: null, doneUntil: total ?? 0, total: total ?? 0 });
       keepFileForLater(id, file);
+      if (APP) dropLineCopy(id);
     }
   } catch (err) {
     if (!alive()) return;
@@ -442,6 +501,8 @@ async function runJob(id: string) {
 
 let saving: Promise<void> = Promise.resolve();
 const ROOM_FOR_MODELS = 700 * 1024 * 1024;
+/** App only: a linked video this small is copied while it waits in line, see below. */
+const LINE_COPY_BYTES = 500 * 1024 * 1024;
 
 /**
  * Remember the video on this device (so the queue and the library can open it after the app was
@@ -455,8 +516,11 @@ export function keepFileForLater(id: string, file: File): Promise<void> {
       if (!entry.hasVideo) {
         const est = await storageEstimate();
         const free = est ? est.quota - est.usage : Infinity;
-        // a film the phone lets us reopen anyway is only copied when that still leaves room for the models
-        if (!(APP && entry.linked) && file.size < (entry.linked ? free - ROOM_FOR_MODELS : free * 0.9)) {
+        // a film the phone lets us reopen anyway is only copied when that still leaves room for the models.
+        // In the app such a reopening needs a tap, so a video still in line is copied: if the phone closes
+        // the app, the line carries on by itself. The copy goes away when its text is ready.
+        const inLine = APP && entry.linked && file.size <= LINE_COPY_BYTES && jobs.some((j) => j.id === id && j.status !== "done");
+        if ((!(APP && entry.linked) || inLine) && file.size < (entry.linked ? free - ROOM_FOR_MODELS : free * 0.9)) {
           const ok = await saveVideo(id, file);
           if (!loadLibrary().some((e) => e.id === id)) await deleteVideo(id); // removed while copying
           else upsertEntry({ id, kind: "local", hasVideo: ok, sizeBytes: file.size });
@@ -474,11 +538,26 @@ export function keepFileForLater(id: string, file: File): Promise<void> {
   return saving;
 }
 
+/** A linked video's copy was only needed while it waited. */
+function dropLineCopy(id: string) {
+  saving = saving.then(async () => {
+    const entry = loadLibrary().find((e) => e.id === id);
+    if (!entry?.linked || !entry.hasVideo) return;
+    await dropCopy(id);
+    upsertEntry({ id, kind: "local", hasVideo: false });
+    emit();
+  });
+}
+
 let pumping = false;
 
 async function pump() {
   if (pumping) return;
   pumping = true;
+  // between two reports the number keeps moving, ever slower
+  const creep = setInterval(() => {
+    if (currentId) advance(currentId, meter.at + Math.max(0, meter.ceiling - meter.at) * 0.03);
+  }, 700);
   try {
     for (;;) {
       const waiting = jobs.filter((j) => j.status === "queued");
@@ -487,8 +566,11 @@ async function pump() {
       if (!ready) break;
       await runJob(ready.id);
       currentId = null;
+      // every video starts with a fresh worker: the memory the last one took is given back
+      killWorker();
     }
   } finally {
+    clearInterval(creep);
     pumping = false;
     currentId = null;
     killWorker();

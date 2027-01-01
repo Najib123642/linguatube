@@ -1,4 +1,4 @@
-const CACHE_NAME = "linguatube-v5";
+const CACHE_NAME = "linguatube-v6";
 // The audio engine (ffmpeg) and speech runtime: large files with a hash in the name, kept so
 // subtitles can be made with no internet.
 const ENGINE_CACHE = "linguatube-engine-v1";
@@ -60,6 +60,7 @@ self.addEventListener("fetch", (event) => {
     request.method !== "GET" ||
     url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/models/") || // speech models are kept by the app itself, never twice
     url.pathname.endsWith(".wasm")
   ) {
     return;
