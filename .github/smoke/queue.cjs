@@ -112,19 +112,22 @@ const front = () => (adb("shell dumpsys activity activities").match(/(topResumed
     ok("both videos finish while the app is open", s.jobs?.length >= 2 && s.jobs.every((j) => j[1] === "done"), s.jobs);
   });
 
-  await step("queue-background", async () => {
+  await step("restart-mid-queue", async () => {
     await pick("c.mp4"); await start();
     await pick("d.mp4"); await start();
+    await sleep(8000);
     const before = await state();
-    say("before home " + JSON.stringify(before.jobs));
-    adb("shell input keyevent KEYCODE_HOME");
-    await sleep(420000);
-    adb(`shell am start -W -n ${PKG}/.MainActivity`);
-    await sleep(1500);
-    const after = await state().catch((e) => ({ err: e.message }));
-    say("after 7 min in the background " + JSON.stringify(after) + " pid=" + adb(`shell pidof ${PKG}`).trim());
-    ok("work goes on while another app is in front", after.jobs?.slice(-2).every((j) => j[1] === "done"), after.jobs);
-    await shot("04-back");
+    const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem("linguatube_library") || "[]").map((e) => [e.title, e.linked, e.hasVideo])).catch(() => "?");
+    say("before the app is closed " + JSON.stringify(before.jobs) + " library " + JSON.stringify(await kept()));
+    await relaunch();
+    say("after reopening " + JSON.stringify((await state()).jobs));
+    const t0 = Date.now(); let after;
+    do { await sleep(5000); after = await state(); } while (Date.now() - t0 < 600000 && after.jobs.slice(-2).some((j) => j[1] === "running" || j[1] === "queued"));
+    ok("the line carries on after the app was closed, with no tap", after.jobs.slice(-2).every((j) => j[1] === "done"), after.jobs);
+    await sleep(5000);
+    const lib = await kept();
+    ok("the copies are removed when the text is ready", Array.isArray(lib) && lib.every((e) => !(e[1] && e[2])), lib);
+    await shot("05-restart");
   });
 
   say("--- console errors/warnings ---");

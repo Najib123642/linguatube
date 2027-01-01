@@ -18,7 +18,7 @@ import { trackForLang } from "./languages";
 import { stopDownload } from "./downloads";
 import { clearPartial, loadPartial, loadSettings, loadSubLang, loadSubTrack, savePartial, storageEstimate } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
-import { deleteVideo, loadVideo, saveVideo } from "./videoStore";
+import { deleteVideo, dropCopy, loadVideo, saveVideo } from "./videoStore";
 import { APP, holdScreenInApp } from "./native";
 import { BUNDLED_MODEL } from "./app";
 
@@ -483,6 +483,7 @@ async function runJob(id: string) {
     } else {
       patch(id, { status: "done", phase: "idle", progress: 1, etaSeconds: null, doneUntil: total ?? 0, total: total ?? 0 });
       keepFileForLater(id, file);
+      if (APP) dropLineCopy(id);
     }
   } catch (err) {
     if (!alive()) return;
@@ -500,6 +501,8 @@ async function runJob(id: string) {
 
 let saving: Promise<void> = Promise.resolve();
 const ROOM_FOR_MODELS = 700 * 1024 * 1024;
+/** App only: a linked video this small is copied while it waits in line, see below. */
+const LINE_COPY_BYTES = 500 * 1024 * 1024;
 
 /**
  * Remember the video on this device (so the queue and the library can open it after the app was
@@ -513,8 +516,11 @@ export function keepFileForLater(id: string, file: File): Promise<void> {
       if (!entry.hasVideo) {
         const est = await storageEstimate();
         const free = est ? est.quota - est.usage : Infinity;
-        // a film the phone lets us reopen anyway is only copied when that still leaves room for the models
-        if (!(APP && entry.linked) && file.size < (entry.linked ? free - ROOM_FOR_MODELS : free * 0.9)) {
+        // a film the phone lets us reopen anyway is only copied when that still leaves room for the models.
+        // In the app such a reopening needs a tap, so a video still in line is copied: if the phone closes
+        // the app, the line carries on by itself. The copy goes away when its text is ready.
+        const inLine = APP && entry.linked && file.size <= LINE_COPY_BYTES && jobs.some((j) => j.id === id && j.status !== "done");
+        if ((!(APP && entry.linked) || inLine) && file.size < (entry.linked ? free - ROOM_FOR_MODELS : free * 0.9)) {
           const ok = await saveVideo(id, file);
           if (!loadLibrary().some((e) => e.id === id)) await deleteVideo(id); // removed while copying
           else upsertEntry({ id, kind: "local", hasVideo: ok, sizeBytes: file.size });
@@ -530,6 +536,17 @@ export function keepFileForLater(id: string, file: File): Promise<void> {
     }
   });
   return saving;
+}
+
+/** A linked video's copy was only needed while it waited. */
+function dropLineCopy(id: string) {
+  saving = saving.then(async () => {
+    const entry = loadLibrary().find((e) => e.id === id);
+    if (!entry?.linked || !entry.hasVideo) return;
+    await dropCopy(id);
+    upsertEntry({ id, kind: "local", hasVideo: false });
+    emit();
+  });
 }
 
 let pumping = false;
