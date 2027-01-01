@@ -168,6 +168,15 @@ export async function loadAudio(id: string, track: number): Promise<Blob | null>
   }
 }
 
+/** Removes only the copy of the video; the pointer to the original stays. */
+export async function dropCopy(id: string): Promise<void> {
+  try {
+    await run("readwrite", (s) => s.delete(id));
+  } catch {
+    /* nothing stored */
+  }
+}
+
 export async function deleteVideo(id: string): Promise<void> {
   try {
     await run("readwrite", (s) => s.delete(IDBKeyRange.bound(`${id}#a`, `${id}#a\uffff`)));
