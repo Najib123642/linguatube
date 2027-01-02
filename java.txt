@@ -1,0 +1,35 @@
+loaded /tmp/j/whisper-base in 616 ms
+.github/smoke/wav/en1.wav asked=en got=en prob=1.00 noSpeech=0.06 sure=-0.34 sound=10s took=1165ms
+   0.00-1.80 Good morning everyone!
+   1.80-5.56 Today we are going to talk about the river near our village.
+   5.56-10.00 The water is clean and cold, and many people come here to fish.
+.github/smoke/wav/es1.wav asked=es got=es prob=1.00 noSpeech=0.21 sure=-0.51 sound=8s took=825ms
+   0.00-7.80 Hola todos, hoy vamos a visitar el mercado de la ciudad y vamos a comprar las frescas para la fea.
+.github/smoke/wav/en2.wav asked=en got=en prob=1.00 noSpeech=0.13 sure=-0.41 sound=6s took=753ms
+   0.00-2.60 My friend has a small shop in the city.
+   2.60-6.20 He sells bread, milk and fresh fruit every day.
+.github/smoke/wav/en1.wav asked=detect got=en prob=1.00 noSpeech=0.06 sure=-0.34 sound=10s took=1003ms
+   0.00-1.80 Good morning everyone!
+   1.80-5.56 Today we are going to talk about the river near our village.
+   5.56-10.00 The water is clean and cold, and many people come here to fish.
+.github/smoke/wav/es1.wav asked=detect got=es prob=0.83 noSpeech=0.21 sure=-0.51 sound=8s took=822ms
+   0.00-7.80 Hola todos, hoy vamos a visitar el mercado de la ciudad y vamos a comprar las frescas para la fea.
+.github/smoke/wav/en2.wav asked=detect got=en prob=0.99 noSpeech=0.13 sure=-0.41 sound=6s took=810ms
+   0.00-2.60 My friend has a small shop in the city.
+   2.60-6.20 He sells bread, milk and fresh fruit every day.
+.github/smoke/wav/two-lang.wav asked=en got=en prob=1.00 noSpeech=0.01 sure=-0.56 sound=27s took=1845ms
+   0.00-5.44 Good morning everyone! Today we are going to talk about the river near our village.
+   5.44-10.80 The water is clean and cold and many people come here to fish.
+   11.52-17.28 Hola todos! Hoy vamos a visit our real miracle de la ciudad y vamos a comprar
+   17.28-20.16 de las frescas para la fea.
+   21.04-27.28 My friend has a small shop in the city. He sells bread, milk and fresh fruit every day.
+silence -> 1 lines (noSpeech 0.95 sure -0.85)
+noise -> 0 lines, 896 ms (noSpeech 0.99 sure -1.41)
+empty -> 0 lines
+loaded /tmp/j/whisper-tiny.en in 427 ms
+.github/smoke/wav/en1.wav asked=en got=en prob=1.00 noSpeech=0.02 sure=-0.04 sound=10s took=313ms
+.github/smoke/wav/en2.wav asked=en got=en prob=1.00 noSpeech=0.03 sure=-0.04 sound=6s took=223ms
+.github/smoke/wav/two-lang.wav asked=en got=en prob=1.00 noSpeech=0.00 sure=-0.14 sound=27s took=291ms
+silence -> 0 lines (noSpeech 0.90 sure -0.05)
+noise -> 0 lines, 290 ms (noSpeech 0.91 sure -0.04)
+empty -> 0 lines
