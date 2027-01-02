@@ -44,6 +44,9 @@ final class Whisper implements AutoCloseable {
         String lang;
         /** How sure the detection was (1 when the language was given). */
         double prob = 1;
+        /** The model's own opinion that nobody is speaking, and how sure it was of its words. */
+        double noSpeech;
+        double sure;
     }
 
     static final int SAMPLE_RATE = 16000;
@@ -69,6 +72,7 @@ final class Whisper implements AutoCloseable {
     private final int transcribe;
     private final int noTimestamps;
     private final int firstTimestamp;
+    private final int nobody;
     private final int maxInitial;
     private final int layers;
     private final long heads;
@@ -131,6 +135,8 @@ final class Whisper implements AutoCloseable {
         transcribe = ids.containsKey("<|transcribe|>") ? ids.get("<|transcribe|>") : -1;
         noTimestamps = id("<|notimestamps|>");
         firstTimestamp = noTimestamps + 1;
+        Integer quiet = ids.get("<|nocaptions|>") != null ? ids.get("<|nocaptions|>") : ids.get("<|nospeech|>");
+        nobody = quiet != null ? quiet : -1;
         multilingual = ids.containsKey("<|fa|>") && transcribe >= 0;
 
         int count = 0;
@@ -209,7 +215,9 @@ final class Whisper implements AutoCloseable {
                 prompt.add(ids.get("<|" + use + "|>"));
                 prompt.add(transcribe);
             }
-            write(decode(hidden, prompt), seconds, out.lines);
+            List<Integer> written = decode(hidden, prompt, out);
+            // music or noise: the model would make words up (Whisper's own rule for leaving it out)
+            if (!(out.noSpeech > 0.6 && out.sure < -1)) write(written, seconds, out.lines);
         }
         return out;
     }
@@ -310,14 +318,19 @@ final class Whisper implements AutoCloseable {
         }
     }
 
-    private List<Integer> decode(OnnxTensor hidden, List<Integer> prompt) throws OrtException {
+    private List<Integer> decode(OnnxTensor hidden, List<Integer> prompt, Result result) throws OrtException {
         List<Integer> out = new ArrayList<>();
         long[] input = new long[prompt.size()];
         for (int i = 0; i < input.length; i++) input[i] = prompt.get(i);
         try (Step step = new Step(hidden)) {
             float[] v = step.next(input);
+            if (nobody >= 0) result.noSpeech = Math.exp(chance(step.opening, nobody));
+            double sum = 0;
+            int chosen = 0;
             while (out.size() < MAX_NEW) {
                 int t = pick(v, out);
+                sum += chance(v, t);
+                result.sure = sum / ++chosen;
                 if (t == eot) break;
                 out.add(t);
                 if (looping(out)) break;
@@ -325,6 +338,15 @@ final class Whisper implements AutoCloseable {
             }
         }
         return out;
+    }
+
+    /** The logarithm of the probability of `token` among these scores. */
+    private static double chance(float[] v, int token) {
+        double max = -Double.MAX_VALUE;
+        for (float x : v) if (x > max) max = x;
+        double all = 0;
+        for (float x : v) if (x != Float.NEGATIVE_INFINITY) all += Math.exp(x - max);
+        return v[token] - max - Math.log(all);
     }
 
     /** Greedy choice with Whisper's rules for the time marks (they come in pairs and never go back). */

@@ -124,7 +124,8 @@ const tapUi = async (label, ms = 15000) => {
     await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.3); await sleep(500);
     await shot("04-full");
     ok("a tap shows the bar and the video goes on", (await page.locator(".fbar").count()) === 1 && !(await page.evaluate(() => document.querySelector("video").paused)));
-    await page.click(".fb.back"); await sleep(1200);
+    adb("shell input keyevent 4"); await sleep(2000);
+    ok("the phone's back button leaves full screen", (await page.locator(".fbox.full").count()) === 0);
     await page.evaluate(() => document.querySelector("video").pause());
   });
 

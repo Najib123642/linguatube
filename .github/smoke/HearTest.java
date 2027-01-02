@@ -42,17 +42,20 @@ public class HearTest {
                 t = System.currentTimeMillis();
                 Whisper.Result r = w.hear(pcm, lang, lang == null ? codes : null, "en");
                 System.out.println(p[0] + " asked=" + p[1] + " got=" + r.lang + " prob=" + String.format("%.2f", r.prob)
-                        + " sound=" + pcm.length / 16000 + "s took=" + (System.currentTimeMillis() - t) + "ms");
+                        + String.format(" noSpeech=%.2f sure=%.2f", r.noSpeech, r.sure) + " sound=" + pcm.length / 16000 + "s took=" + (System.currentTimeMillis() - t) + "ms");
                 for (Whisper.Line l : r.lines) System.out.printf("   %.2f-%.2f %s%n", l.start, l.end, l.text);
             }
             // silence and noise must not crash or loop for ever
             float[] quiet = new float[16000 * 5];
-            System.out.println("silence -> " + w.hear(quiet, "en", null, null).lines.size() + " lines");
+            Whisper.Result q = w.hear(quiet, "en", null, null);
+            System.out.printf("silence -> %d lines (noSpeech %.2f sure %.2f)%n", q.lines.size(), q.noSpeech, q.sure);
             float[] noise = new float[16000 * 30];
             java.util.Random random = new java.util.Random(1);
             for (int i = 0; i < noise.length; i++) noise[i] = (random.nextFloat() - 0.5f) * 0.3f;
             t = System.currentTimeMillis();
-            System.out.println("noise -> " + w.hear(noise, null, codes, "en").lines.size() + " lines, " + (System.currentTimeMillis() - t) + "ms");
+            Whisper.Result n = w.hear(noise, "en", null, null);
+            System.out.printf("noise -> %d lines, %d ms (noSpeech %.2f sure %.2f)%n", n.lines.size(), System.currentTimeMillis() - t, n.noSpeech, n.sure);
+            for (Whisper.Line l : n.lines) System.out.println("   " + l.text);
             System.out.println("empty -> " + w.hear(new float[0], "en", null, null).lines.size() + " lines");
         }
     }
