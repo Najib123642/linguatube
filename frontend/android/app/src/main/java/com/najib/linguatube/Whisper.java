@@ -47,6 +47,8 @@ final class Whisper implements AutoCloseable {
         /** The model's own opinion that nobody is speaking, and how sure it was of its words. */
         double noSpeech;
         double sure;
+        /** It got stuck saying the same words. */
+        boolean looped;
     }
 
     static final int SAMPLE_RATE = 16000;
@@ -217,7 +219,8 @@ final class Whisper implements AutoCloseable {
             }
             List<Integer> written = decode(hidden, prompt, out);
             // music or noise: the model would make words up (Whisper's own rule for leaving it out)
-            if (!(out.noSpeech > 0.6 && out.sure < -1)) write(written, seconds, out.lines);
+            boolean invented = (out.noSpeech > 0.6 && out.sure < -1) || (out.noSpeech > 0.85 && out.looped);
+            if (!invented) write(written, seconds, out.lines);
         }
         return out;
     }
@@ -320,6 +323,8 @@ final class Whisper implements AutoCloseable {
 
     private List<Integer> decode(OnnxTensor hidden, List<Integer> prompt, Result result) throws OrtException {
         List<Integer> out = new ArrayList<>();
+        // the words alone: the time marks between them would hide a repetition
+        List<Integer> words = new ArrayList<>();
         long[] input = new long[prompt.size()];
         for (int i = 0; i < input.length; i++) input[i] = prompt.get(i);
         try (Step step = new Step(hidden)) {
@@ -333,7 +338,13 @@ final class Whisper implements AutoCloseable {
                 result.sure = sum / ++chosen;
                 if (t == eot) break;
                 out.add(t);
-                if (looping(out)) break;
+                if (t < eot) {
+                    words.add(t);
+                    if (looping(words)) {
+                        result.looped = true;
+                        break;
+                    }
+                }
                 v = step.next(new long[] { t });
             }
         }
@@ -402,13 +413,12 @@ final class Whisper implements AutoCloseable {
     }
 
     /** The same few words again and again: the model is stuck, stop there. */
-    private boolean looping(List<Integer> out) {
-        int size = out.size();
+    private static boolean looping(List<Integer> words) {
+        int size = words.size();
         for (int k = 1; k <= 12 && 4 * k <= size; k++) {
             boolean same = true;
-            for (int i = 0; same && i < 3 * k; i++) same = out.get(size - 1 - i).equals(out.get(size - 1 - i - k));
-            if (!same) continue;
-            for (int i = size - k; i < size; i++) if (out.get(i) < eot) return true;
+            for (int i = 0; same && i < 3 * k; i++) same = words.get(size - 1 - i).equals(words.get(size - 1 - i - k));
+            if (same) return true;
         }
         return false;
     }
