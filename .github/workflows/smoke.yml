@@ -36,6 +36,14 @@ jobs:
           { java -cp /tmp/j/cls:$cp com.najib.linguatube.HearTest /tmp/j/whisper-base \
               $w/en1.wav:en $w/es1.wav:es $w/en2.wav:en $w/en1.wav:detect $w/es1.wav:detect $w/en2.wav:detect $w/two-lang.wav:en
             java -cp /tmp/j/cls:$cp com.najib.linguatube.HearTest /tmp/j/whisper-tiny.en $w/en1.wav:en $w/en2.wav:en $w/two-lang.wav:en; } 2>&1 | tee /tmp/smoke-out/java.txt
+      - name: Keep the results
+        if: always()
+        run: |
+          cd /tmp/smoke-out
+          mkdir -p frontend && echo '{ "git": { "deploymentEnabled": false } }' > frontend/vercel.json
+          git init -q && git checkout -q -b tmp/smoke-out && git add -A
+          git -c user.name=smoke -c user.email=smoke@localhost commit -qm results
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" tmp/smoke-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
