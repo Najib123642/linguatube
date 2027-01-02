@@ -2,11 +2,13 @@
  * The player screen: the video (card or full screen), the subtitles under it, and the floating bar.
  * The video element never moves in the DOM, so switching to full screen does not restart it.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { TranscriptItem } from "../types";
 import { SPEEDS, type Settings } from "../storage";
 import type { AudioTrackInfo } from "../audio/ffmpegExtract";
 import { formatTime } from "../utils";
+import { tone } from "../languages";
+import FullControls from "./FullControls";
 import { useI18n } from "../contexts/I18nContext";
 import { Seg, Switch, useNum } from "../ui/kit";
 import Icon from "../ui/Icon";
@@ -52,6 +54,9 @@ interface Props {
   onAdd: () => void;
   onAudio: () => void;
   onWord: (tap: WordTap) => void;
+  onCloseWord: () => void;
+  /** Colour order of the languages in this video's lines. */
+  tones: string[];
   /** The word card shown inside full screen. */
   wordPill: ReactNode;
   /** Everything under the video: subtitles, writing practice, or the empty state. */
@@ -86,25 +91,20 @@ export default function PlayScreen(p: Props) {
   const { settings, onSettings, full } = p;
   const size = useStage(full, settings.land);
   const [menu, setMenu] = useState(false);
-  const [flash, setFlash] = useState(0);
-  const was = useRef(p.playing);
+  const [controls, setControls] = useState(true);
   const wide = size.w > size.h;
   const ratio = Math.max(1.2, Math.min(2.4, p.ratio));
 
   useEffect(() => {
     if (!full) setMenu(false);
+    else setControls(true);
   }, [full]);
-
-  // a short play / pause mark when the picture is tapped in full screen
-  useEffect(() => {
-    if (full && was.current !== p.playing) setFlash((n) => n + 1);
-    was.current = p.playing;
-  }, [p.playing, full]);
 
   const openMenu = () => {
     // nothing may sit on a playing YouTube video, so it waits while the menu is open
     if (!menu && p.youtube && p.playing) p.onPlayPause();
     setMenu((v) => !v);
+    setControls(true);
   };
 
   const stageStyle: CSSProperties | undefined = full
@@ -162,7 +162,7 @@ export default function PlayScreen(p: Props) {
 
       {p.player && (
         <div ref={p.stageRef} className={`fbox${full ? " full" : ""}`}>
-          <div className={`fstage${full ? (wide ? " wide" : " tall") : ""}${full && settings.fill && wide && !p.youtube ? " fill" : ""}${p.youtube ? " yt" : ""}`} style={stageStyle}>
+          <div className={`fstage${full ? (wide ? " wide" : " tall") : ""}${full && settings.fill && wide && !p.youtube ? " fill" : ""}${p.youtube ? " yt" : ""}${full && controls && !p.youtube ? " ctl" : ""}`} style={stageStyle}>
             <div className={`vcard${p.youtube ? " yt" : ""}`} style={full ? undefined : { aspectRatio: String(p.youtube ? 16 / 9 : ratio) }}>
               {p.player}
               {!full && !p.youtube && !p.writing && (
@@ -171,14 +171,32 @@ export default function PlayScreen(p: Props) {
             </div>
             {full && (
               <>
-                <button type="button" className="fb back" onClick={p.onExitFull} aria-label={t.back}><Icon name="arrow-left" size={22} weight={2.2} /></button>
-                <button type="button" className="fb menu" onClick={openMenu} aria-label={t.menu} aria-expanded={menu}><Icon name="menu" size={22} weight={2.2} /></button>
-                {!p.youtube && flash > 0 && (
-                  <span className="flash" key={flash} aria-hidden="true"><Icon name={p.playing ? "play" : "pause"} size={26} /></span>
+                {!p.youtube && (
+                  <FullControls
+                    playing={p.playing}
+                    time={p.time}
+                    duration={p.duration}
+                    turned={size.turn}
+                    shown={controls}
+                    onShown={setControls}
+                    covered={menu || !!p.wordPill}
+                    onPlayPause={p.onPlayPause}
+                    onSeek={p.onSeek}
+                    onUncover={() => {
+                      setMenu(false);
+                      p.onCloseWord();
+                    }}
+                  />
+                )}
+                {(controls || menu || p.youtube) && (
+                  <>
+                    <button type="button" className="fb back" onClick={p.onExitFull} aria-label={t.back}><Icon name="arrow-left" size={22} weight={2.2} /></button>
+                    <button type="button" className="fb menu" onClick={openMenu} aria-label={t.menu} aria-expanded={menu}><Icon name="menu" size={22} weight={2.2} /></button>
+                  </>
                 )}
                 {settings.showSubs && p.line && (
                   <div className="fsub" onClick={tapWord}>
-                    <div className="ln cur">
+                    <div className={`ln cur${tone(p.tones, p.line.lang)}`}>
                       <div className="en" dir="auto"><Words text={p.line.text} line={p.lineIndex} active={p.word} saved={p.saved} /></div>
                       {p.translation && <div className="tr" dir="auto">{p.translation}</div>}
                     </div>

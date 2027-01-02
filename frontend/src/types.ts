@@ -2,6 +2,8 @@ export interface TranscriptItem {
   text: string;
   start: number;
   duration: number;
+  /** Set when the language was detected (automatic and two-language subtitles). */
+  lang?: string;
 }
 
 export interface WordInfo {
@@ -46,6 +48,7 @@ export type TranslationLang = { code: string; labelEn: string; labelNative: stri
 
 export const TRANSLATION_LANGS: TranslationLang[] = [
   { code: "fa", labelEn: "Farsi", labelNative: "فارسی" },
+  { code: "en", labelEn: "English", labelNative: "English" },
   { code: "ar", labelEn: "Arabic", labelNative: "العربية" },
   { code: "ru", labelEn: "Russian", labelNative: "Русский" },
   { code: "tr", labelEn: "Turkish", labelNative: "Türkçe" },

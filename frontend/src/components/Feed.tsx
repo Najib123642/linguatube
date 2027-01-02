@@ -5,7 +5,8 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { TranscriptItem } from "../types";
 import type { SubStyle } from "../storage";
-import { cleanWord } from "../utils";
+import { cleanWord, splitWords, unspaced } from "../utils";
+import { tone, toneOrder } from "../languages";
 import { useI18n } from "../contexts/I18nContext";
 import Icon from "../ui/Icon";
 
@@ -18,14 +19,15 @@ export interface WordTap {
 export function Words({ text, line, active, saved }: { text: string; line: number; active: number; saved?: Set<string> }) {
   return (
     <>
-      {text.split(/\s+/).filter(Boolean).map((w, i) => {
+      {splitWords(text).map((w, i) => {
         const key = cleanWord(w);
         const cls = ["w", i === active ? "hl" : "", i < active ? "done" : "", saved?.has(key.toLowerCase()) ? "kept" : ""].filter(Boolean).join(" ");
         return (
           <span key={i}>
             <button type="button" className={cls} data-word={key} data-line={line} data-index={i} style={{ ["--i" as string]: i }}>
               {w}
-            </button>{" "}
+            </button>
+            {unspaced(w) ? "" : " "}
           </span>
         );
       })}
@@ -40,11 +42,20 @@ interface LineProps {
   cur: boolean;
   active: number;
   saved?: Set<string>;
+  /** Colour class when the video has more than one language. */
+  color: string;
+  /** Just written down: which one of its batch, for the entrance one after another. */
+  fresh?: number;
 }
 
-const SubLine = memo(function SubLine({ index, text, translation, cur, active, saved }: LineProps) {
+const SubLine = memo(function SubLine({ index, text, translation, cur, active, saved, color, fresh }: LineProps) {
   return (
-    <div className={`ln${cur ? " cur" : ""}`} data-ln={index} aria-current={cur ? "true" : undefined}>
+    <div
+      className={`ln${cur ? " cur" : ""}${color}${fresh !== undefined ? " fresh" : ""}`}
+      data-ln={index}
+      aria-current={cur ? "true" : undefined}
+      style={fresh !== undefined ? { animationDelay: `${Math.min(fresh, 8) * 130}ms` } : undefined}
+    >
       <div className="en" dir="auto">
         <Words text={text} line={index} active={cur ? active : -1} saved={saved} />
       </div>
@@ -52,6 +63,19 @@ const SubLine = memo(function SubLine({ index, text, translation, cur, active, s
     </div>
   );
 });
+
+/** "Still writing": a small moving wave under the newest line. */
+export function Listening() {
+  const { t } = useI18n();
+  return (
+    <div className="listening" role="status">
+      <span className="wave" aria-hidden="true">
+        <i /><i /><i /><i /><i />
+      </span>
+      {t.listening}
+    </div>
+  );
+}
 
 interface Props {
   transcript: TranscriptItem[];
@@ -69,16 +93,31 @@ interface Props {
   onFullText: () => void;
   /** Progress or "continue" line above the text. */
   status?: ReactNode;
+  /** Subtitles are being written right now. */
+  live?: boolean;
+  playing?: boolean;
 }
 
-export default function Feed({ transcript, translations, showTranslation, current, word, style, saved, query, onWord, onLine, onFullText, status }: Props) {
+export default function Feed({ transcript, translations, showTranslation, current, word, style, saved, query, onWord, onLine, onFullText, status, live, playing }: Props) {
   const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [lost, setLost] = useState(false);
   const [all, setAll] = useState(false);
   const q = query.trim().toLowerCase();
-  const list = style === "simple" || all || !!q;
+  // while the text is being written and the video rests, every line shows as it arrives
+  const list = style === "simple" || all || !!q || (!!live && !playing);
+  const order = toneOrder(transcript);
+  const [batch, setBatch] = useState({ count: transcript.length, from: Infinity });
+  if (batch.count !== transcript.length) setBatch({ count: transcript.length, from: live && transcript.length > batch.count ? batch.count : Infinity });
+
+  // the video rests: go along with the newest lines
+  useEffect(() => {
+    if (!live || playing || !follow.current || q) return;
+    const first = box.current?.querySelector<HTMLElement>(`[data-ln="${batch.from}"]`);
+    if (first) box.current?.scrollTo({ top: Math.max(0, first.offsetTop - box.current.clientHeight * 0.3), behavior: "smooth" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batch.from]);
 
   useEffect(() => setAll(false), [style]);
 
@@ -98,7 +137,7 @@ export default function Feed({ transcript, translations, showTranslation, curren
   };
 
   useEffect(() => {
-    if (list && follow.current && !q) scrollToCurrent(true);
+    if (list && follow.current && !q && !(live && !playing)) scrollToCurrent(true);
     else check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current, list, transcript.length]);
@@ -124,13 +163,13 @@ export default function Feed({ transcript, translations, showTranslation, curren
   const tr = (i: number) => (showTranslation ? translations[i] : undefined);
   const shown = Math.max(0, current);
   const line = transcript[shown];
-  const words = line ? line.text.split(/\s+/).filter(Boolean) : [];
+  const words = line ? splitWords(line.text) : [];
 
   let body: ReactNode = null;
   if (list) {
     const items = transcript.map((item, i) =>
       q && !item.text.toLowerCase().includes(q) && !(translations[i] || "").toLowerCase().includes(q) ? null : (
-        <SubLine key={i} index={i} text={item.text} translation={tr(i)} cur={i === current} active={i === current ? word : -1} saved={saved} />
+        <SubLine key={i} index={i} text={item.text} translation={tr(i)} cur={i === current} active={i === current ? word : -1} saved={saved} color={tone(order, item.lang)} fresh={i >= batch.from ? i - batch.from : undefined} />
       ),
     );
     body = (
@@ -149,7 +188,7 @@ export default function Feed({ transcript, translations, showTranslation, curren
             <div
               key={i}
               data-ln={i}
-              className={`ri${d === 0 ? " cur" : ""}`}
+              className={`ri${d === 0 ? " cur" : ""}${tone(order, item.lang)}`}
               style={{
                 transform: `translateY(calc(-50% + ${d * 92}px)) rotateX(${-d * 34}deg) scale(${1 - Math.min(2, Math.abs(d)) * 0.09})`,
                 opacity: Math.abs(d) > 2 ? 0 : 1 - Math.abs(d) * 0.4,
@@ -173,7 +212,7 @@ export default function Feed({ transcript, translations, showTranslation, curren
           </div>
         )}
         {/* a new key per line replays the entrance */}
-        <div className="ln cur" data-ln={shown} key={shown}>
+        <div className={`ln cur${tone(order, line.lang)}`} data-ln={shown} key={shown}>
           <div className="en" dir="auto">
             <Words text={line.text} line={shown} active={word} saved={saved} />
           </div>
@@ -195,6 +234,7 @@ export default function Feed({ transcript, translations, showTranslation, curren
           </button>
         )}
         {body}
+        {live && !q && <Listening />}
       </div>
       <button
         type="button"

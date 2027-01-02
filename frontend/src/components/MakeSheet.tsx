@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import type { TranscriptItem } from "../types";
 import { TRANSLATION_LANGS } from "../types";
 import { probeAudioTracks, type AudioTrackInfo } from "../audio/ffmpegExtract";
-import { SPEECH_LANGS, langName, langOfTag, trackForLang } from "../languages";
-import { MODELS, MODEL_MB, MULTI_MODELS, isHeavy, lowMemory, modelFor } from "../models";
+import { AUTO, MIX, SPEECH_LANGS, detects, langName, langOfTag, trackForLang } from "../languages";
+import { HOSTED, MODELS, MODEL_MB, MULTI_MODELS, isHeavy, lowMemory, modelFor } from "../models";
+import { APP } from "../app";
 import { useDownloads } from "../downloads";
 import type { Settings } from "../storage";
 import { hearClip, plainWords, type Change } from "../redo";
@@ -12,7 +13,7 @@ import { useI18n } from "../contexts/I18nContext";
 import { Line, Seg, Sheet, Switch, fill, useNum } from "../ui/kit";
 import Icon from "../ui/Icon";
 import { formatTime } from "../utils";
-import { trackName } from "./Sheets";
+import { LangGrid, trackName } from "./Sheets";
 
 const SHORT_KEY = "linguatube_short_lines";
 const wantsShort = () => {
@@ -25,6 +26,35 @@ const wantsShort = () => {
 
 const allowed = (lang: string) =>
   lang === "en" ? [...Object.values(MODELS), ...Object.values(MULTI_MODELS)] : Object.values(MULTI_MODELS);
+
+/** The website brings some models itself: nothing to fetch by hand. */
+const comesWithSite = (model: string) => !APP && HOSTED.includes(model);
+
+/** Which language to translate to: one row that opens into tiles. */
+function TranslatePick({ value, onChange }: { value: string; onChange: (code: string) => void }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const now = TRANSLATION_LANGS.find((l) => l.code === value);
+  return (
+    <div className={`trpick${open ? " open" : ""}`}>
+      <button type="button" className="trrow" aria-expanded={open} aria-label={t.translateTo} onClick={() => setOpen((v) => !v)}>
+        <span className="tri"><Icon name="languages" size={18} /></span>
+        <bdi>{now ? now.labelNative : t.trNone}</bdi>
+        <Icon name="chevron-down" size={16} weight={2.4} />
+      </button>
+      {open && (
+        <LangGrid
+          value={value}
+          none={t.trNone}
+          onSelect={(code) => {
+            onChange(code);
+            setOpen(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
 
 /** The speech models that can write this language, with their size and whether they are already here. */
 function ModelList({ lang, value, onChange }: { lang: string; value: string; onChange: (model: string) => void }) {
@@ -44,7 +74,7 @@ function ModelList({ lang, value, onChange }: { lang: string; value: string; onC
       <span className="model">
         <span>{names[model]}</span>
         <small>
-          <bdi>{num(MODEL_MB[model])} MB</bdi> · {done.has(model) ? t.modelReady : busy[model] !== undefined ? <bdi>{num(busy[model])}%</bdi> : t.modelGet}
+          <bdi>{num(MODEL_MB[model])} MB</bdi> · {done.has(model) ? t.modelReady : busy[model] !== undefined ? <bdi>{num(busy[model])}%</bdi> : comesWithSite(model) ? t.hosted : t.modelGet}
         </small>
       </span>
     </button>
@@ -133,7 +163,7 @@ export function MakeSheet({ title, file, settings, initialLang, initialTrack, in
   const usual = initialModel && allowed(lang).includes(initialModel) ? initialModel : modelFor(lang, settings.quality, settings.multi);
   const model = allowed(lang).includes(picked) ? picked : again ? stronger(lang, usual, done) : usual;
   const many = (tracks?.length ?? 0) > 1;
-  const codes = allLangs ? SPEECH_LANGS.map((l) => l.code) : [...new Set(["en", ...settings.heard, initialLang, lang])];
+  const codes = allLangs ? SPEECH_LANGS.map((l) => l.code) : [...new Set(["en", ...settings.heard, initialLang, lang])].filter((c) => !detects(c));
   const offline = !done.has(model) && !navigator.onLine;
 
   const start = () => {
@@ -163,7 +193,7 @@ export function MakeSheet({ title, file, settings, initialLang, initialTrack, in
                 onClick={() => {
                   setTrack(tr.index);
                   const code = langOfTag(tr.lang);
-                  if (code) setLang(code);
+                  if (code && !detects(lang)) setLang(code);
                 }}
               >
                 <i />
@@ -176,6 +206,11 @@ export function MakeSheet({ title, file, settings, initialLang, initialTrack, in
 
       <p className="lab">{t.spokenLang}</p>
       <div className="langs">
+        {[AUTO, MIX].map((c) => (
+          <button type="button" key={c} className={lang === c ? "on" : ""} aria-pressed={lang === c} data-lang={c} onClick={() => setLang(c)}>
+            <Icon name={c === AUTO ? "audio-lines" : "languages"} size={14} /> {c === AUTO ? t.langAuto : t.langMix}
+          </button>
+        ))}
         {codes.map((c) => (
           <button
             type="button"
@@ -196,22 +231,19 @@ export function MakeSheet({ title, file, settings, initialLang, initialTrack, in
         )}
       </div>
 
-      <p className="lab">{t.modelLab}</p>
-      <ModelList lang={lang} value={model} onChange={setPicked} />
+      {detects(lang) && <p className="hint">{lang === AUTO ? t.autoHint : t.mixHint}</p>}
 
       <p className="lab">{t.translateTo}</p>
-      <select className="pick" value={translate} onChange={(e) => setTranslate(e.target.value)} aria-label={t.translateTo}>
-        <option value="">{t.trNone}</option>
-        {TRANSLATION_LANGS.map((l) => (
-          <option key={l.code} value={l.code}>{l.labelNative}</option>
-        ))}
-      </select>
+      <TranslatePick value={translate} onChange={setTranslate} />
+
+      <p className="lab">{t.modelLab}</p>
+      <ModelList lang={lang} value={model} onChange={setPicked} />
 
       <p className="lab">{t.linesLab}</p>
       <Seg label={t.linesLab} value={short ? "short" : "normal"} onChange={(v) => setShort(v === "short")} options={[["normal", t.linesNormal], ["short", t.linesShort]]} />
       <Line label={t.keepAwake}><Switch on={awake} label={t.keepAwake} onChange={setAwake} /></Line>
 
-      {!done.has(model) && <p className={`hint${offline ? " bad" : ""}`}>{offline ? t.makeNeedNet : fill(t.firstDownload, { n: num(MODEL_MB[model]) })}</p>}
+      {!done.has(model) && (offline || !comesWithSite(model)) && <p className={`hint${offline ? " bad" : ""}`}>{offline ? t.makeNeedNet : fill(t.firstDownload, { n: num(MODEL_MB[model]) })}</p>}
       <div className="foot">
         <button type="button" className="black wide start" disabled={tracks === null || (many && track === null) || offline} onClick={start}>
           {t.makeGo}

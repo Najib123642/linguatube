@@ -42,8 +42,8 @@ export function lowMemory(): boolean {
 export const modelFor = (lang: string, quality: Quality, multi: MultiQuality) =>
   lang === "en" ? MODELS[quality] : MULTI_MODELS[multi];
 
-/** The English models the website brings with it (the build puts them under /models, see vite.config.ts). */
-export const HOSTED: string[] = [MODELS.fast, MODELS.accurate];
+/** The models the website brings with it (the build puts them under /models, see vite.config.ts). */
+export const HOSTED: string[] = [MODELS.fast, MODELS.accurate, MULTI_MODELS.light];
 
 /** The website's own copy of this model file, if it has one. */
 export async function ownCopy(url: string): Promise<string> {

@@ -23,6 +23,9 @@ interface LinguaNative {
   modelCancel(o: { name: string }): Promise<void>;
   modelWrite(o: { name: string; data: string; offset: number; total: number }): Promise<void>;
   modelDelete(o: { model: string }): Promise<void>;
+  /** Speech to text on several cores; an empty `audio` only loads the model. */
+  asrRun(o: { model: string; audio: string; language?: string; candidates?: string[]; fallback?: string }): Promise<{ lines: { start: number; end: number; text: string }[]; lang?: string; prob?: number }>;
+  asrRelease(): Promise<void>;
   addListener(event: "modelProgress", cb: (e: { name: string; done: number; total: number }) => void): Promise<{ remove(): Promise<void> }>;
   addListener(event: "updateProgress", cb: (e: { percent: number }) => void): Promise<{ remove(): Promise<void> }>;
 }

@@ -114,11 +114,20 @@ export async function probeAudioTracks(file: File): Promise<AudioTrackInfo[]> {
   return p.tracks;
 }
 
+/** Codecs the browser plays as they are, and the file that holds them without being re-encoded. */
+const AS_IS: Record<string, { ext: string; type: string }> = {
+  aac: { ext: "m4a", type: "audio/mp4" },
+  mp3: { ext: "mp3", type: "audio/mpeg" },
+  opus: { ext: "webm", type: "audio/webm" },
+  vorbis: { ext: "webm", type: "audio/webm" },
+};
+
 /**
- * Turns one audio track into a small MP3 so the browser can play it next to a video whose own
- * default track is another language (browsers cannot switch tracks themselves). 64 kbps mono.
+ * One audio track as a file of its own, so the browser can play it next to a video whose first track
+ * is another language (browsers cannot switch tracks themselves). Copied as it is where possible, which
+ * takes seconds even for a film; codecs the browser cannot play (AC3, DTS…) are turned into MP3.
  */
-export async function extractTrackToMp3(
+export async function extractTrack(
   file: File,
   track: number,
   onProgress: (ratio: number) => void,
@@ -133,15 +142,25 @@ export async function extractTrackToMp3(
     ffmpeg.on("progress", ({ time }) => {
       if (p.duration && time > 0) onProgress(Math.min(0.99, time / 1e6 / p.duration));
     });
-    const code = await ffmpeg.exec([
-      "-i", "/in/input", "-vn", "-sn", "-dn", "-map", `0:a:${track}`,
-      "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "64k", "-y", "out.mp3",
-    ]);
-    if (signal?.aborted) throw new Error("aborted");
-    if (code !== 0) throw new Error("decode");
-    const raw = (await ffmpeg.readFile("out.mp3")) as Uint8Array;
+    const run = async (codec: string[], ext: string) => {
+      const out = `track.${ext}`;
+      const code = await ffmpeg.exec(["-i", "/in/input", "-vn", "-sn", "-dn", "-map", `0:a:${track}`, ...codec, "-y", out]);
+      if (signal?.aborted) throw new Error("aborted");
+      if (code !== 0) return null;
+      const raw = (await ffmpeg.readFile(out).catch(() => null)) as Uint8Array | null;
+      return raw && raw.byteLength > 1000 ? raw : null;
+    };
+    const as = AS_IS[p.tracks[track]?.codec];
+    let raw = as ? await run(["-c:a", "copy"], as.ext) : null;
+    let type = as?.type ?? "audio/mpeg";
+    if (!raw) {
+      // speech does not need more than this, and it is encoded several times faster
+      raw = await run(["-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k"], "mp3");
+      type = "audio/mpeg";
+    }
+    if (!raw) throw new Error("decode");
     onProgress(1);
-    return new Blob([raw.slice().buffer], { type: "audio/mpeg" });
+    return new Blob([raw.slice().buffer], { type });
   } finally {
     signal?.removeEventListener("abort", onAbort);
     p.dispose();

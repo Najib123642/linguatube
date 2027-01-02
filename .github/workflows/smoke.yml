@@ -9,31 +9,41 @@ permissions:
   contents: write
 
 jobs:
-  web:
+  java:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-java@v5
         with:
-          node-version: 22
-      - name: Website with real models
+          distribution: temurin
+          java-version: 21
+      - name: The app's speech engine on real models
         run: |
-          mkdir -p /tmp/smoke-out /tmp/pw
-          (cd frontend && npm install --no-audit --no-fund >/dev/null && HOST_MODELS=1 npm run build > build.log && ls -R dist/models)
-          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          bash .github/smoke/videos.sh
-          (cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null && npx playwright install --with-deps chromium >/dev/null)
-          node .github/smoke/web.cjs
-          cp /tmp/[abcd].mp4 /tmp/smoke-out/
+          mkdir -p /tmp/smoke-out /tmp/j/cls
+          m2=https://repo1.maven.org/maven2
+          curl -fsSL --retry 5 -o /tmp/j/ort.jar $m2/com/microsoft/onnxruntime/onnxruntime/1.22.0/onnxruntime-1.22.0.jar
+          curl -fsSL --retry 5 -o /tmp/j/json.jar $m2/org/json/json/20240303/json-20240303.jar
+          for m in whisper-base whisper-tiny.en; do
+            mkdir -p /tmp/j/$m/onnx
+            for f in config.json generation_config.json tokenizer.json onnx/encoder_model_quantized.onnx onnx/decoder_model_merged_quantized.onnx; do
+              curl -fsSL --retry 5 --retry-all-errors -o /tmp/j/$m/$f https://huggingface.co/Xenova/$m/resolve/main/$f
+            done
+          done
+          cp=/tmp/j/ort.jar:/tmp/j/json.jar
+          javac -d /tmp/j/cls -cp $cp frontend/android/app/src/main/java/com/najib/linguatube/Whisper.java .github/smoke/HearTest.java 2>&1 | tee /tmp/smoke-out/javac.txt
+          w=.github/smoke/wav
+          { java -cp /tmp/j/cls:$cp com.najib.linguatube.HearTest /tmp/j/whisper-base \
+              $w/en1.wav:en $w/es1.wav:es $w/en2.wav:en $w/en1.wav:detect $w/es1.wav:detect $w/en2.wav:detect $w/two-lang.wav:en
+            java -cp /tmp/j/cls:$cp com.najib.linguatube.HearTest /tmp/j/whisper-tiny.en $w/en1.wav:en $w/en2.wav:en $w/two-lang.wav:en; } 2>&1 | tee /tmp/smoke-out/java.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: web
+          name: java
           path: /tmp/smoke-out
   apk:
     runs-on: ubuntu-latest
-    needs: web
+    needs: java
     if: always()
     timeout-minutes: 55
     steps:
@@ -45,36 +55,37 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: java
+          path: /tmp/smoke-out
       - name: Build the app
         run: |
+          mkdir -p /tmp/smoke-out /tmp/tiny/onnx
           base=https://huggingface.co/Xenova/whisper-tiny.en/resolve/main
-          mkdir -p /tmp/tiny/onnx
           for f in config.json generation_config.json preprocessor_config.json tokenizer.json tokenizer_config.json \
                    onnx/encoder_model_quantized.onnx onnx/decoder_model_merged_quantized.onnx; do
             curl -fsSL --retry 5 --retry-all-errors -o "/tmp/tiny/$f" "$base/$f"
           done
           cd frontend
           npm install --no-audit --no-fund >/dev/null
-          VITE_ANDROID=1 VITE_BUILD=200 npm run build >/dev/null
+          VITE_ANDROID=1 VITE_BUILD=1 npm run build >/dev/null
           mkdir -p dist/models/Xenova && cp -r /tmp/tiny dist/models/Xenova/whisper-tiny.en
           npx cap sync android >/dev/null
           cd android && chmod +x gradlew
-          if ! ./gradlew --no-daemon assembleDebug > build.log 2>&1; then
-            tail -n 80 build.log
-            echo "::error::$(grep -E -A6 '(error:|What went wrong)' build.log | head -n 40 | sed ':a;N;$!ba;s/\n/%0A/g')"
+          if ! ./gradlew --no-daemon -Px86 assembleDebug > build.log 2>&1; then
+            tail -n 60 build.log | tee /tmp/smoke-out/build.txt
             exit 1
           fi
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/new.apk"
+          ls -l "$RUNNER_TEMP/new.apk" | tee /tmp/smoke-out/apk.txt
+          unzip -l "$RUNNER_TEMP/new.apk" | grep -E "\.so$" | tee -a /tmp/smoke-out/apk.txt
       - name: Tools and videos
         run: |
-          mkdir -p /tmp/smoke-out /tmp/pw
-          cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null
-      - uses: actions/download-artifact@v4
-        with:
-          name: web
-          path: /tmp/smoke-out
-      - name: Videos
-        run: mv /tmp/smoke-out/*.mp4 /tmp/
+          mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1 --no-audit --no-fund >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
+          bash "$GITHUB_WORKSPACE/.github/smoke/videos.sh" "$GITHUB_WORKSPACE/.github/smoke/wav"
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -86,14 +97,15 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          cores: 4
           ram-size: 4096M
           disk-size: 6000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
             adb install "$RUNNER_TEMP/new.apk"
-            for v in a b c d; do adb push /tmp/$v.mp4 /sdcard/Download/$v.mp4; done
+            for v in two mix long; do adb push /tmp/$v.mp4 /sdcard/Download/$v.mp4; done
             adb shell content call --uri content://media/external_primary/file --method scan_volume --arg external_primary || true
-            timeout 2100 node "$GITHUB_WORKSPACE/.github/smoke/queue.cjs"
+            timeout 1800 node "$GITHUB_WORKSPACE/.github/smoke/app.cjs"
       - name: Keep the results
         if: always()
         run: |

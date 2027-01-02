@@ -24,6 +24,7 @@ export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate =
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const rafRef = useRef<number | undefined>(undefined);
+  const nudged = useRef(0);
   const onTimeUpdateRef = useRef(onTimeUpdate);
   onTimeUpdateRef.current = onTimeUpdate;
   const startRef = useRef(startAt);
@@ -37,8 +38,13 @@ export default function LocalPlayer({ src, onTimeUpdate, onEnded, playbackRate =
   const tick = useCallback(() => {
     const v = videoRef.current;
     const a = audioRef.current;
-    // keep the second audio glued to the picture
-    if (v && a && Math.abs(a.currentTime - v.currentTime) > 0.25) a.currentTime = v.currentTime;
+    // keep the second audio glued to the picture. Not while it is still jumping: asking again
+    // before the last jump has landed would leave it silent for ever on a slow phone
+    const now = performance.now();
+    if (v && a && !a.seeking && a.readyState >= 2 && now - nudged.current > 900 && Math.abs(a.currentTime - v.currentTime) > 0.3) {
+      nudged.current = now;
+      a.currentTime = v.currentTime;
+    }
     if (v) onTimeUpdateRef.current(v.currentTime, true);
     rafRef.current = requestAnimationFrame(tick);
   }, []);
