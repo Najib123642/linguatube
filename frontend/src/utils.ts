@@ -117,12 +117,27 @@ export function findActiveWord(
 }
 
 /** "1 h 05 min", "12 min", "45 s" */
-export function formatEta(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+
+const UNSPACED = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/;
+export const unspaced = (text: string) => UNSPACED.test(text);
+
+/** The words of a line. Chinese and Japanese put no spaces between them, so they are looked up. */
+export function splitWords(text: string): string[] {
+  const parts = text.split(/\s+/).filter(Boolean);
+  if (!unspaced(text) || !("Segmenter" in Intl)) return parts;
+  const out: string[] = [];
+  let lead = "";
+  for (const s of new Intl.Segmenter("zh", { granularity: "word" }).segment(text)) {
+    if (/^\s+$/.test(s.segment)) continue;
+    if (s.isWordLike) {
+      out.push(lead + s.segment);
+      lead = "";
+    } else if (/[(\u300c\u300e\uff08\u201c]/.test(s.segment)) lead += s.segment;
+    else if (out.length) out[out.length - 1] += s.segment; // punctuation stays with its word
+    else lead += s.segment;
+  }
+  if (lead) out.push(lead);
+  return out;
 }
 
 /** The word without punctuation, in any alphabet (English, Persian, Russian...). */

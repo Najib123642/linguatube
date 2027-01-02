@@ -1,9 +1,8 @@
 /// <reference lib="webworker" />
-import { pipeline, env, WhisperTextStreamer } from "@huggingface/transformers";
+import { pipeline, env, Tensor } from "@huggingface/transformers";
 import type { TranscriptItem } from "./types";
 import { cleanItems } from "./asrClean";
 import { downloadedModels, isStored, modelStore, resumableFetch, setStoredFiles, type StoredFiles } from "./models";
-import { APP } from "./app";
 import ortWasm from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
 import ortMjs from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url";
 
@@ -12,12 +11,12 @@ env.allowLocalModels = false;
 env.fetch = resumableFetch;
 env.useCustomCache = true;
 env.customCache = modelStore;
-// the app carries the engine inside it instead of fetching it from a CDN
-if (APP) env.backends.onnx.wasm!.wasmPaths = { wasm: ortWasm, mjs: ortMjs };
+// the engine comes from this site (the app carries it inside): several cores need it from the same place
+env.backends.onnx.wasm!.wasmPaths = { wasm: ortWasm, mjs: ortMjs };
 
 type InMsg =
   | { type: "load"; model: string; files?: StoredFiles }
-  | { type: "chunk"; id: number; audio: Float32Array; offset: number; language?: string };
+  | { type: "chunk"; id: number; audio: Float32Array; offset: number; language?: string; detect?: string[]; fallback?: string };
 
 let asr: Promise<any> | null = null;
 let asrModel = "";
@@ -41,6 +40,25 @@ function getAsr(model: string): Promise<any> {
   return asr;
 }
 
+/** Which of `candidates` is being spoken: one look by the model before it writes anything. */
+async function detect(transcriber: any, audio: Float32Array, candidates: string[]): Promise<{ lang: string; prob: number }> {
+  const config = transcriber.model.generation_config;
+  const features = await transcriber.processor(audio);
+  const out = await transcriber.model({
+    ...features,
+    decoder_input_ids: new Tensor("int64", BigInt64Array.from([BigInt(config.decoder_start_token_id)]), [1, 1]),
+  });
+  const logits = out.logits.data as Float32Array;
+  const scores = candidates
+    .map((code) => ({ code, id: config.lang_to_id?.[`<|${code}|>`] as number | undefined }))
+    .filter((c): c is { code: string; id: number } => c.id !== undefined)
+    .map((c) => ({ code: c.code, score: logits[c.id] }));
+  if (!scores.length) return { lang: "en", prob: 0 };
+  const top = Math.max(...scores.map((s) => s.score));
+  const sum = scores.reduce((n, s) => n + Math.exp(s.score - top), 0);
+  return { lang: scores.find((s) => s.score === top)!.code, prob: 1 / sum };
+}
+
 let model = "";
 
 self.onmessage = async (e: MessageEvent<InMsg>) => {
@@ -62,27 +80,20 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
       const seconds = msg.audio.length / 16000;
       const sliceEnd = offset + seconds;
 
-      // how far into this piece the model has got: it works through 30 s windows that step 20 s
-      let windows = 0;
-      const tell = (at: number) =>
-        self.postMessage({ type: "heard", id: msg.id, share: Math.min(1, Math.min(seconds, windows * 20 + at) / seconds) });
-      const streamer = new WhisperTextStreamer(transcriber.tokenizer, {
-        on_chunk_start: tell,
-        on_chunk_end: tell,
-        callback_function: () => {},
-        on_finalize: () => {
-          windows++;
-          tell(0);
-        },
-      });
+      let language = msg.language;
+      let prob: number | undefined;
+      if (!language && msg.detect?.length) {
+        const found = await detect(transcriber, msg.audio, msg.detect);
+        language = found.prob < 0.45 && msg.fallback ? msg.fallback : found.lang;
+        prob = found.prob;
+      }
 
+      // a piece is never longer than the model's 30 s window, so nothing is heard twice
       const out: any = await transcriber(msg.audio, {
-        chunk_length_s: 30,
-        stride_length_s: 5,
         return_timestamps: true,
-        streamer,
+        max_new_tokens: 300,
         // without this a multilingual model assumes English
-        ...(msg.language ? { language: msg.language, task: "transcribe" } : {}),
+        ...(language ? { language, task: "transcribe" } : {}),
       });
 
       const items: TranscriptItem[] = [];
@@ -91,6 +102,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
         const text = (c.text || "").replace(/\s+/g, " ").trim();
         if (!text || /^\[.*\]$|^\(.*\)$/.test(text)) return; // drop [MUSIC], (applause) …
         const start = offset + (c.timestamp?.[0] ?? 0);
+        if (start >= sliceEnd) return;
         const nextStart = chunks[i + 1]?.timestamp?.[0];
         const end =
           c.timestamp?.[1] != null
@@ -98,9 +110,9 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
             : nextStart != null
               ? offset + nextStart
               : sliceEnd;
-        items.push({ text, start, duration: Math.max(0.5, end - start) });
+        items.push({ text, start, duration: Math.max(0.5, Math.min(end, sliceEnd) - start) });
       });
-      self.postMessage({ type: "chunk-done", id: msg.id, items: cleanItems(items, msg.audio, offset) });
+      self.postMessage({ type: "chunk-done", id: msg.id, items: cleanItems(items, msg.audio, offset), lang: language, prob });
     }
   } catch (err) {
     self.postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });

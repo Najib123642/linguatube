@@ -26,6 +26,29 @@ export const SPEECH_LANGS: SpeechLang[] = [
   { code: "ko", native: "한국어", en: "Korean", tags: ["ko", "kor"] },
 ];
 
+/** Two choices next to the languages: find out which one is spoken, or write two in one video. */
+export const AUTO = "auto";
+export const MIX = "mix";
+export const detects = (lang: string) => lang === AUTO || lang === MIX;
+
+export const SPEECH_CODES = SPEECH_LANGS.map((l) => l.code);
+
+/** The language most lines are written in, when it was detected. */
+export function mainLang(lines: { lang?: string }[]): string | undefined {
+  const count = new Map<string, number>();
+  for (const l of lines) if (l.lang) count.set(l.lang, (count.get(l.lang) ?? 0) + 1);
+  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+/** Languages of a video's lines, as they first appear: the first keeps the usual colour. */
+export function toneOrder(lines: { lang?: string }[]): string[] {
+  return [...new Set(lines.map((l) => l.lang).filter((x): x is string => !!x))];
+}
+export const tone = (order: string[], lang?: string): string => {
+  const i = lang ? order.indexOf(lang) : -1;
+  return i > 0 ? ` t${Math.min(i, 2)}` : "";
+};
+
 export const RTL_SPEECH = new Set(["fa", "ar", "ps", "ur"]);
 
 /** "per" -> "fa"; "" when the file does not say or it is a language we do not know. */

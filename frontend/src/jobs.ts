@@ -11,10 +11,11 @@ import { useSyncExternalStore } from "react";
 import type { TranscriptItem } from "./types";
 import type { AudioSource, AudioTrackInfo } from "./audio/ffmpegExtract";
 import { SAMPLE_RATE, SMALL_BYTES, decodeAudio, memorySource, type WhisperPhase } from "./whisper";
-import { quietCut, splitShort } from "./asrClean";
+import { splitShort } from "./asrClean";
+import { isSilent, openEngine, pauseCut, sentenceCut, type Engine, type Heard } from "./speech";
 import { downloadedModels, isMultilingual, keepStorage, modelFor, type MultiQuality, type Quality, type StoredFiles } from "./models";
 import { appModels, ensureModel, filesFor } from "./modelFiles";
-import { trackForLang } from "./languages";
+import { AUTO, MIX, SPEECH_CODES, detects, mainLang, trackForLang } from "./languages";
 import { stopDownload } from "./downloads";
 import { clearPartial, loadPartial, loadSettings, loadSubLang, loadSubTrack, savePartial, storageEstimate } from "./storage";
 import { loadCachedTranscript, loadLibrary, localNameFromId, makeThumbnail, saveCachedTranscript, upsertEntry } from "./library";
@@ -39,7 +40,10 @@ export interface Job {
   track?: number;
   status: JobStatus;
   phase: WhisperPhase;
+  /** Part of the sound already written down (0..1). */
   progress: number;
+  /** First time only: how much of the speech model has arrived, in percent. */
+  download: number;
   etaSeconds: number | null;
   engine: boolean;
   doneUntil: number;
@@ -173,70 +177,16 @@ if (typeof document !== "undefined") {
   });
 }
 
-/* ── the model worker (kept between jobs, ended when the line is empty) ── */
+/* ── the speech engine of the running job ── */
 
-let worker: Worker | null = null;
-let workerModel = "";
-let modelReady = false;
-let workerFailed = false;
-let workerError = "";
-let seq = 0;
-const waiters = new Map<number, { resolve: (v: TranscriptItem[]) => void; reject: (e: Error) => void; heard: (share: number) => void }>();
-let silent = 0; // how long the worker has said nothing, in 5 s steps
+let engine: Engine | null = null;
+let modelWait: AbortController | null = null; // the app is fetching the model for the running job
 let currentId: string | null = null;
 let runToken = 0;
 
-function failAll(message = "worker-stopped") {
-  for (const w of waiters.values()) w.reject(new Error(message));
-  waiters.clear();
-}
-
-function killWorker() {
-  worker?.terminate();
-  worker = null;
-  workerModel = "";
-  modelReady = false;
-  workerFailed = false;
-  failAll();
-}
-
-let workerFiles: StoredFiles = {};
-let modelWait: AbortController | null = null; // the app is fetching the model for the running job
-
-function ensureWorker(model: string, files?: StoredFiles) {
-  if (files) workerFiles = files;
-  if (worker && workerModel === model && !workerFailed) return;
-  killWorker();
-  const w = new Worker(new URL("./whisper.worker.ts", import.meta.url), { type: "module" });
-  worker = w;
-  workerModel = model;
-  w.onmessage = (e: MessageEvent) => {
-    const msg = e.data;
-    silent = 0;
-    if (msg.type === "download") {
-      if (!modelReady && currentId) downloading(currentId, msg.progress);
-    } else if (msg.type === "ready") {
-      modelReady = true;
-      if (currentId) patchRunning(currentId, (j) => (j.phase === "downloading" ? { phase: "transcribing" } : {}));
-    } else if (msg.type === "heard") {
-      waiters.get(msg.id)?.heard(msg.share);
-    } else if (msg.type === "chunk-done") {
-      const x = waiters.get(msg.id);
-      waiters.delete(msg.id);
-      x?.resolve(msg.items as TranscriptItem[]);
-    } else if (msg.type === "error") {
-      workerFailed = true;
-      workerError = String(msg.message || "model");
-      failAll(workerError);
-    }
-  };
-  w.onerror = (e) => {
-    // a worker that dies without a message has almost always run out of memory
-    workerFailed = true;
-    workerError = e.message || "worker-crash";
-    failAll(workerError);
-  };
-  w.postMessage({ type: "load", model, files: workerFiles });
+function closeEngine() {
+  engine?.close();
+  engine = null;
 }
 
 function patchRunning(id: string, f: (j: Job) => Partial<Job>) {
@@ -246,55 +196,22 @@ function patchRunning(id: string, f: (j: Job) => Partial<Job>) {
   if (Object.keys(p).length) patch(id, p);
 }
 
-function transcribe(audio: Float32Array, offset: number, language: string | undefined, heard: (share: number) => void): Promise<TranscriptItem[]> {
-  return new Promise((resolve, reject) => {
-    if (!worker || workerFailed) return reject(new Error(workerError || "model"));
-    const id = ++seq;
-    // A worker that runs out of memory can stop answering without any error: do not wait for ever.
-    // Counted in timer steps, so time the phone spent asleep does not count.
-    silent = 0;
-    const watch = setInterval(() => {
-      if (++silent < 96) return; // 8 minutes without a word
-      workerFailed = true;
-      workerError = "worker-crash";
-      worker?.terminate();
-      failAll(workerError);
-    }, 5000);
-    waiters.set(id, {
-      resolve: (v) => (clearInterval(watch), resolve(v)),
-      reject: (e) => (clearInterval(watch), reject(e)),
-      heard,
-    });
-    worker.postMessage({ type: "chunk", id, audio, offset, language }, [audio.buffer]);
-  });
-}
-
-/* ── one percentage per job, only ever forwards ── */
-
-/** `at`: the number shown (0..1). Between reports it creeps toward `ceiling`. `share`: the part of the bar the model download takes. */
-const meter = { at: 0, ceiling: 0, share: 0, fetch: false };
-
-function advance(id: string, value: number) {
-  meter.at = Math.max(meter.at, Math.min(0.99, value));
-  const shown = Math.floor(meter.at * 100) / 100;
-  patchRunning(id, (j) => (shown > j.progress ? { progress: shown } : {}));
-}
-
+/** The model is arriving (only the first time it is used on this device). */
 function downloading(id: string, percent: number) {
-  if (!meter.fetch) return; // the model is already on the device: nothing to tell
-  meter.share = 0.3;
-  patchRunning(id, (j) => (j.phase === "error" || j.phase === "downloading" ? {} : { phase: "downloading" }));
-  advance(id, (meter.share * percent) / 100);
-  meter.ceiling = Math.max(meter.ceiling, meter.at);
+  const whole = Math.min(99, Math.floor(percent));
+  patchRunning(id, (j) => (j.phase === "downloading" && j.download === whole ? {} : { phase: "downloading", download: whole }));
 }
 
 /* ── running one job ── */
 
-/** First slices are short so the first subtitles show up quickly; later ones are long for speed. */
-function sliceLen(from: number, max: number): number {
-  const len = from < 30 ? 30 : from < 90 ? 60 : from < 210 ? 120 : 300;
-  return Math.min(len, max);
-}
+/** Sound is read from the video this many seconds at a time, and heard in pieces of at most PIECE. */
+const SLICE = 120;
+const PIECE = 28;
+/** Two languages: shorter pieces, cut at a pause, each one detected by itself. */
+const MIX_PIECE = 14;
+const MIX_MIN = 4;
+/** The first piece is short, so the first subtitles show up quickly. */
+const FIRST_PIECE = 14;
 
 function appendFresh(id: string, heard: TranscriptItem[], short?: boolean): boolean {
   const fresh = short ? splitShort(heard) : heard;
@@ -330,17 +247,14 @@ async function runJob(id: string) {
   let from = part && hasText ? part.doneUntil : 0;
   if (hasText && !part) saveCachedTranscript(id, []); // no progress marker: start clean
   const startAt = part && from && part.total ? from / part.total : 0;
-  Object.assign(meter, { at: startAt, ceiling: startAt + 0.03, share: 0, fetch: false });
-  patch(id, { status: "running", phase: "decoding", progress: Math.floor(startAt * 100) / 100, etaSeconds: null, engine: false, error: null, detail: null, attempts: job.attempts + 1, doneUntil: from, total: part?.total ?? 0 });
+  patch(id, { status: "running", phase: "decoding", progress: startAt, download: 0, etaSeconds: null, engine: false, error: null, detail: null, attempts: job.attempts + 1, doneUntil: from, total: part?.total ?? 0 });
   let source: AudioSource | null = null;
 
   try {
     // an English-only model cannot write another language, whatever was chosen before
     const model = job.model && (job.lang === "en" || isMultilingual(job.model)) ? job.model : modelFor(job.lang, job.quality, job.multi);
-    const language = isMultilingual(model) ? job.lang : undefined;
     const here = model === BUNDLED_MODEL || (await downloadedModels()).has(model) || (APP && (await appModels()).done.includes(model));
     if (!alive()) return;
-    meter.fetch = !here;
     if (!APP) stopDownload(model);
     let own: StoredFiles = {};
     if (APP) {
@@ -350,20 +264,31 @@ async function runJob(id: string) {
       if (!alive()) return;
       patch(id, { phase: "decoding" });
     }
-    ensureWorker(model, own);
-    if (modelReady) patch(id, { phase: "decoding" });
+    const open = async () => {
+      const got = await openEngine(model, own, (p) => {
+        if (!here && !APP && alive()) downloading(id, p);
+      });
+      if (!alive()) {
+        got.close();
+        throw new Error("stopped");
+      }
+      return got;
+    };
+    // the model loads while ffmpeg opens the video
+    const loading = open();
+    loading.catch(() => {});
 
     // ffmpeg first: it sees every audio track (a dubbed movie has several). The browser's own
     // decoder only knows the default track, so it is just a fallback for small files.
     patch(id, { engine: true });
     let reopen: (() => Promise<AudioSource>) | null = null;
     try {
-      const { openFfmpegSource, findEnglishTrack } = await import("./audio/ffmpegExtract");
+      const { openFfmpegSource, findEnglishTrack, defaultTrack } = await import("./audio/ffmpegExtract");
       // never the track that happens to be playing: someone may listen in Persian and want English
       const choose = (tracks: AudioTrackInfo[]) => {
         if (job.track !== undefined) return job.track;
         if (tracks.length === 1) return 0;
-        const found = job.lang === "en" ? findEnglishTrack(tracks) : trackForLang(tracks, job.lang);
+        const found = job.lang === "en" ? findEnglishTrack(tracks) : detects(job.lang) ? defaultTrack(tracks) : trackForLang(tracks, job.lang);
         if (found === null) throw new Error("pick-track");
         return found;
       };
@@ -379,13 +304,14 @@ async function runJob(id: string) {
     patch(id, { engine: false });
     if (!alive()) return;
 
+    engine = await loading;
     const total = source.duration;
-    const max = source.chunkLen;
+    const slice = Math.min(SLICE, source.chunkLen);
 
     /** One slice of audio. After many slices of a long film ffmpeg can fail: start it again once. */
-    const read = async (at: number, len: number): Promise<Float32Array> => {
+    const read = async (at: number): Promise<Float32Array> => {
       try {
-        return await source!.get(at, len);
+        return await source!.get(at, slice);
       } catch (e) {
         if (!reopen || !alive()) throw e;
         source!.dispose();
@@ -394,84 +320,114 @@ async function runJob(id: string) {
           source.dispose();
           throw e;
         }
-        return source.get(at, len);
+        return source.get(at, slice);
       }
     };
-    /** Where a moment of the video sits on the bar. */
-    const onBar = (seconds: number) => meter.share + (1 - meter.share) * Math.min(1, seconds / (total || Infinity));
-    /** Speech to text for one piece, retried once with a fresh worker. */
-    const hear = async (audio: Float32Array, offset: number): Promise<TranscriptItem[]> => {
-      const seconds = audio.length / SAMPLE_RATE;
-      // the next report comes within one 20 s window: the number may creep that far, not past it
-      const reach = (at: number) => (meter.ceiling = onBar(offset + Math.min(seconds, at + 18)));
-      reach(0);
-      const heard = (share: number) => {
-        if (!alive()) return;
-        patchRunning(id, (j) => (j.phase === "transcribing" ? {} : { phase: "transcribing" }));
-        advance(id, onBar(offset + share * seconds));
-        reach(share * seconds);
-      };
+
+    /* ── which language ── */
+    const multilingual = isMultilingual(model);
+    let settled = job.lang === AUTO && from ? mainLang(loadCachedTranscript(id) ?? []) : undefined;
+    let last: string | undefined;
+    const votes: string[] = [];
+    const options = () => {
+      if (!multilingual) return {};
+      if (!detects(job.lang)) return { language: job.lang };
+      if (job.lang === MIX) return { detect: SPEECH_CODES, fallback: last };
+      return settled ? { language: settled } : { detect: SPEECH_CODES };
+    };
+    /** "Automatic": one sure answer, or the most frequent of three, settles it for the whole video. */
+    const learn = (heard: Heard) => {
+      if (!detects(job.lang) || !heard.lang) return;
+      if (heard.items.length) last = heard.lang;
+      if (job.lang !== AUTO || settled || !heard.items.length) return;
+      votes.push(heard.lang);
+      if ((heard.prob ?? 0) >= 0.75 || votes.length >= 3) settled = mainLang(votes.map((lang) => ({ lang })));
+    };
+
+    /** Speech to text for one piece, retried once with a fresh engine. */
+    const hear = async (audio: Float32Array, offset: number): Promise<Heard> => {
       try {
-        return await transcribe(audio.slice(), offset, language, heard);
+        return await engine!.hear(audio, offset, options());
       } catch (e) {
         if (!alive()) throw e;
-        killWorker();
-        ensureWorker(model);
-        return transcribe(audio.slice(), offset, language, heard);
+        closeEngine();
+        engine = await open();
+        return engine.hear(audio, offset, options());
       }
     };
 
-    let baseT = 0;
-    let baseP = from;
+    let buffer = new Float32Array(0); // sound read but not written down yet; it starts at `from`
+    let readAt = from;
+    let ended = false;
+    let next: Promise<Float32Array> | null = read(readAt);
+    next.catch(() => {});
+    const speeds: number[] = []; // seconds of work per second of sound, the last pieces
     let first = true;
-    let carry = new Float32Array(0); // end of the previous slice, after its last pause
+    let clock = performance.now();
 
-    let next: Promise<Float32Array> = read(from, sliceLen(from, max));
     for (;;) {
-      const len = sliceLen(from, max);
-      const pcm = await next;
-      if (!alive()) return;
-      const got = pcm.length / SAMPLE_RATE;
-      if (got < 0.5 && carry.length === 0) break; // nothing left
-
-      const nextFrom = from + len;
-      const more = got >= 0.5 && (total != null ? nextFrom < total - 0.5 : got >= len - 0.5);
-
-      // join what was held back last time, then stop at a pause so no word is cut in half
-      const audio = new Float32Array(carry.length + pcm.length);
-      audio.set(carry);
-      audio.set(pcm, carry.length);
-      const audioStart = from - carry.length / SAMPLE_RATE;
-      const cut = more ? quietCut(audio) : audio.length;
-      carry = audio.slice(cut);
-      const cutAt = audioStart + cut / SAMPLE_RATE;
-
-      const fresh = await hear(audio.slice(0, cut), audioStart);
-      if (!alive()) return;
-      if (!appendFresh(id, fresh, job.short)) throw new Error("storage");
-      // extract the next slice after this one, so a failed extraction cannot go unnoticed
-      next = more ? read(nextFrom, sliceLen(nextFrom, max)) : Promise.resolve(new Float32Array(0));
-      next.catch(() => {});
-
-      from = nextFrom;
-      // the held-back tail is not done yet: a resume has to start at the cut
-      const reached = more ? cutAt : from;
-      const doneTo = total != null ? Math.min(reached, total) : reached;
-      if (first) {
-        // speed is measured after the first slice, so the model download does not count
-        first = false;
-        baseT = performance.now();
-        baseP = doneTo;
+      const max = job.lang === MIX ? MIX_PIECE : PIECE;
+      while (next && buffer.length < (max + 1) * SAMPLE_RATE) {
+        let pcm: Float32Array = await next;
+        if (!alive()) return;
+        readAt += slice;
+        ended = total != null ? readAt >= total - 0.5 : pcm.length < (slice - 0.5) * SAMPLE_RATE;
+        // every slice but the last counts as exactly its length, so the times cannot drift over a long film
+        if (!ended && pcm.length !== slice * SAMPLE_RATE) {
+          const even = new Float32Array(slice * SAMPLE_RATE);
+          even.set(pcm.subarray(0, even.length));
+          pcm = even;
+        }
+        const joined = new Float32Array(buffer.length + pcm.length);
+        joined.set(buffer);
+        joined.set(pcm, buffer.length);
+        buffer = joined;
+        next = ended ? null : read(readAt);
+        next?.catch(() => {});
       }
-      const elapsed = (performance.now() - baseT) / 1000;
-      const proc = doneTo - baseP;
-      const eta = total != null && proc >= 30 ? (elapsed / proc) * (total - doneTo) : null;
+      if (buffer.length < 0.4 * SAMPLE_RATE) break; // nothing left
+
+      const limit = first ? Math.min(max, FIRST_PIECE) : max;
+      // pause first, then cut: a piece ends where nobody is speaking, so no word is split
+      const cut =
+        job.lang === MIX ? sentenceCut(buffer, MIX_MIN, limit)
+        : !next && buffer.length <= limit * SAMPLE_RATE ? buffer.length
+        : pauseCut(buffer, limit);
+      const audio = buffer.slice(0, cut);
+      const seconds = audio.length / SAMPLE_RATE;
+      const quiet = isSilent(audio);
+      if (!quiet) {
+        const heard = await hear(audio, from);
+        if (!alive()) return;
+        learn(heard);
+        const lines = detects(job.lang) && heard.lang ? heard.items.map((x) => ({ ...x, lang: heard.lang })) : heard.items;
+        if (lines.length && !appendFresh(id, lines, job.short)) throw new Error("storage");
+        first = false;
+      }
+      buffer = buffer.slice(cut);
+      from += seconds;
+
+      const doneTo = total != null ? Math.min(from, total) : from;
       const tot = total ?? doneTo;
+      const now = performance.now();
+      if (!quiet) {
+        speeds.push((now - clock) / 1000 / seconds);
+        if (speeds.length > 12) speeds.shift();
+      }
+      clock = now;
+      // the middle value: one piece slowed by a sleeping phone must not turn minutes into hours
+      const usual = speeds.length >= 3 ? [...speeds].sort((a, b) => a - b)[speeds.length >> 1] : null;
       savePartial(id, { doneUntil: doneTo, total: tot });
       upsertEntry({ id, kind: "local", lines: (loadCachedTranscript(id) ?? []).length });
-      patch(id, { phase: "transcribing", etaSeconds: eta, engine: false, attempts: 0, doneUntil: doneTo, total: tot });
-      advance(id, onBar(doneTo));
-      if (!more) break;
+      patch(id, {
+        phase: "transcribing",
+        progress: tot ? Math.min(0.99, doneTo / tot) : 0,
+        etaSeconds: usual != null && total != null ? usual * (total - doneTo) : null,
+        engine: false,
+        attempts: 0,
+        doneUntil: doneTo,
+        total: tot,
+      });
     }
 
     if (!alive()) return;
@@ -491,7 +447,6 @@ async function runJob(id: string) {
     console.warn("subtitles failed:", m);
     const code = classify(m);
     patch(id, { status: "error", phase: "error", error: code, detail: code === m ? null : m.slice(0, 200), engine: false, etaSeconds: null });
-    if (code === "model" || code === "memory" || code === "net") killWorker();
   } finally {
     source?.dispose();
   }
@@ -554,10 +509,6 @@ let pumping = false;
 async function pump() {
   if (pumping) return;
   pumping = true;
-  // between two reports the number keeps moving, ever slower
-  const creep = setInterval(() => {
-    if (currentId) advance(currentId, meter.at + Math.max(0, meter.ceiling - meter.at) * 0.03);
-  }, 700);
   try {
     for (;;) {
       const waiting = jobs.filter((j) => j.status === "queued");
@@ -566,14 +517,13 @@ async function pump() {
       if (!ready) break;
       await runJob(ready.id);
       currentId = null;
-      // every video starts with a fresh worker: the memory the last one took is given back
-      killWorker();
+      // every video starts with a fresh engine: the memory the last one took is given back
+      closeEngine();
     }
   } finally {
-    clearInterval(creep);
     pumping = false;
     currentId = null;
-    killWorker();
+    closeEngine();
     stopKeepAlive();
   }
   // a video added while the line was finishing must not be left waiting
@@ -610,6 +560,7 @@ export function enqueue(id: string, file: File, opts: { title?: string; model?: 
     status: "queued",
     phase: "idle",
     progress: part && part.total ? part.doneUntil / part.total : 0,
+    download: 0,
     etaSeconds: null,
     engine: false,
     doneUntil: part?.doneUntil ?? 0,
@@ -651,7 +602,7 @@ export function stopJob(id: string) {
   if (j.status === "running") {
     runToken++;
     modelWait?.abort();
-    killWorker();
+    closeEngine();
   }
   if (j.status === "running" || j.status === "queued") patch(id, { status: "stopped", phase: "idle", etaSeconds: null, engine: false });
 }
@@ -703,6 +654,7 @@ function restore() {
           status: crashed ? "error" : unfinished ? "queued" : s.status,
           phase: "idle",
           progress: p && p.total ? p.doneUntil / p.total : 0,
+          download: 0,
           etaSeconds: null,
           engine: false,
           doneUntil: p?.doneUntil ?? 0,

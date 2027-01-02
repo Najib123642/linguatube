@@ -21,6 +21,8 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** The few things the web page cannot do by itself inside the app (see src/native.ts). */
@@ -310,8 +312,70 @@ public class LinguaNativePlugin extends Plugin {
         }).start();
     }
 
+    /* ── speech to text on several cores (see Whisper.java) ── */
+
+    private final ExecutorService speech = Executors.newSingleThreadExecutor();
+    private Whisper whisper; // only touched on the speech thread
+    private String whisperModel = "";
+
+    @PluginMethod
+    public void asrRun(PluginCall call) {
+        String model = call.getString("model", "");
+        String audio = call.getString("audio", "");
+        speech.execute(() -> {
+            try {
+                if (!model.equals(whisperModel)) {
+                    releaseSpeech();
+                    whisper = Speech.load(getContext(), model);
+                    whisperModel = model;
+                }
+                Whisper.Result heard = null;
+                // an empty piece only loads the model
+                if (!audio.isEmpty()) {
+                    JSArray list = call.getArray("candidates", null);
+                    String[] candidates = null;
+                    if (list != null) {
+                        candidates = new String[list.length()];
+                        for (int i = 0; i < candidates.length; i++) candidates[i] = list.getString(i);
+                    }
+                    heard = whisper.hear(Speech.samples(Base64.decode(audio, Base64.DEFAULT)), call.getString("language"), candidates, call.getString("fallback"));
+                }
+                JSArray lines = new JSArray();
+                JSObject out = new JSObject().put("lines", lines);
+                if (heard != null) {
+                    for (Whisper.Line l : heard.lines) lines.put(new JSObject().put("start", l.start).put("end", l.end).put("text", l.text));
+                    if (heard.lang != null) out.put("lang", heard.lang).put("prob", heard.prob);
+                }
+                call.resolve(out);
+            } catch (OutOfMemoryError e) {
+                releaseSpeech();
+                call.reject("memory", "memory");
+            } catch (Throwable e) {
+                releaseSpeech();
+                call.reject("speech: " + e.getMessage());
+            }
+        });
+    }
+
+    /** Gives the model's memory back. */
+    @PluginMethod
+    public void asrRelease(PluginCall call) {
+        speech.execute(() -> {
+            releaseSpeech();
+            call.resolve();
+        });
+    }
+
+    private void releaseSpeech() {
+        if (whisper != null) whisper.close();
+        whisper = null;
+        whisperModel = "";
+    }
+
     @Override
     protected void handleOnDestroy() {
+        speech.execute(this::releaseSpeech);
+        speech.shutdown();
         for (AtomicBoolean stop : fetching.values()) stop.set(true);
         if (tts != null) tts.shutdown();
         tts = null;

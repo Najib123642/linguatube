@@ -6,6 +6,8 @@ import type { TranscriptItem } from "./types";
 import { findEnglishTrack, type AudioTrackInfo } from "./audio/ffmpegExtract";
 import { trackForLang } from "./languages";
 import { isMultilingual } from "./models";
+import { openEngine } from "./speech";
+import { SPEECH_CODES, detects } from "./languages";
 import { ensureModel, filesFor } from "./modelFiles";
 import { SMALL_BYTES, decodeAudio, memorySource } from "./whisper";
 
@@ -104,24 +106,13 @@ export async function hearClip(job: ClipJob, onStep: (step: number | "listen") =
   }
 
   await ensureModel(job.model, (p) => onStep(p));
-  const files = await filesFor(job.model);
-  const worker = new Worker(new URL("./whisper.worker.ts", import.meta.url), { type: "module" });
+  const engine = await openEngine(job.model, await filesFor(job.model), (p) => onStep(Math.round(p)));
   try {
-    return await new Promise<string>((resolve, reject) => {
-      worker.onmessage = (e: MessageEvent) => {
-        const msg = e.data;
-        if (msg.type === "download") onStep(Math.round(msg.progress));
-        else if (msg.type === "ready") {
-          onStep("listen");
-          const language = isMultilingual(job.model) ? job.lang : undefined;
-          worker.postMessage({ type: "chunk", id: 1, audio, offset: from, language }, [audio.buffer]);
-        } else if (msg.type === "chunk-done") resolve((msg.items as TranscriptItem[]).map((x) => x.text).join(" ").trim());
-        else if (msg.type === "error") reject(new Error(msg.message || "model"));
-      };
-      worker.onerror = (e) => reject(new Error(e.message || "worker-crash"));
-      worker.postMessage({ type: "load", model: job.model, files });
-    });
+    onStep("listen");
+    const how = !isMultilingual(job.model) ? {} : detects(job.lang) ? { detect: SPEECH_CODES } : { language: job.lang };
+    const heard = await engine.hear(audio, from, how);
+    return heard.items.map((x) => x.text).join(" ").trim();
   } finally {
-    worker.terminate();
+    engine.close();
   }
 }

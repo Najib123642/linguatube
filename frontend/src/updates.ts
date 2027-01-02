@@ -8,7 +8,7 @@ import { CapacitorHttp } from "@capacitor/core";
 import { APK_URL, APP, BUILD, NATIVE_LEVEL, UPDATE_URL } from "./app";
 import { Native } from "./native";
 
-interface Latest { version: number; native: number; size: number; sha256: string; url: string }
+interface Latest { version: number; native: number; size: number; sha256: string; url: string; apkSize?: number }
 
 export interface UpdateState {
   status: "idle" | "checking" | "latest" | "available" | "installing" | "failed" | "offline";
@@ -38,7 +38,9 @@ export async function checkForUpdate() {
     if (got.status !== 200) throw new Error(`update ${got.status}`);
     latest = (typeof got.data === "string" ? JSON.parse(got.data) : got.data) as Latest;
     if (!(latest.version > BUILD)) return set({ status: "latest" });
-    set({ status: "available", version: latest.version, size: latest.size, full: latest.native > NATIVE_LEVEL });
+    const full = latest.native > NATIVE_LEVEL;
+    // what will actually be downloaded: the whole app, or only the small update
+    set({ status: "available", version: latest.version, size: full ? latest.apkSize : latest.size, full });
   } catch {
     set({ status: "offline" });
   }
@@ -64,9 +66,18 @@ export async function installUpdate() {
   }
 }
 
-/** Once, when the app starts: tell the native side this page works, then look for something newer. */
+/** When the app starts: tell the native side this page works, then look for something newer. The app
+ *  can stay open in the background for days, so it looks again when the person comes back to it. */
 export function startUpdates() {
   if (!APP) return;
   void Native.ready().catch(() => {});
+  let looked = Date.now();
   void checkForUpdate();
+  const again = () => {
+    if (document.visibilityState !== "visible" || Date.now() - looked < 60 * 60 * 1000) return;
+    looked = Date.now();
+    if (state.status !== "available") void checkForUpdate();
+  };
+  document.addEventListener("visibilitychange", again);
+  window.addEventListener("online", again);
 }

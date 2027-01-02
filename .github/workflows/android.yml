@@ -92,6 +92,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # the app shows how big the download is before it asks "update now?"
+          sed -i "s/}\$/,\"apkSize\":$(stat -c %s "$RUNNER_TEMP/LinguaTube.apk")}/" "$RUNNER_TEMP/update.json"
+          python3 -c 'import json,sys; print(json.load(open(sys.argv[1])))' "$RUNNER_TEMP/update.json"
           tag="$CHANNEL"
           if [ "$tag" = app ]; then extra="--latest"; else extra="--prerelease"; fi
           title="LinguaTube Android 1.0.$GITHUB_RUN_NUMBER"
