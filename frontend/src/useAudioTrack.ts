@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { defaultTrack, extractTrackToMp3, findEnglishTrack, probeAudioTracks, type AudioTrackInfo } from "./audio/ffmpegExtract";
+import { extractTrack, findEnglishTrack, probeAudioTracks, type AudioTrackInfo } from "./audio/ffmpegExtract";
 import { loadTrack, saveTrack } from "./storage";
 import { loadAudio, saveAudio } from "./videoStore";
 
@@ -10,7 +10,7 @@ const nativeSupported = () => typeof HTMLMediaElement !== "undefined" && "audioT
  * Dubbed movies carry several audio languages and the browser plays the first one (often not English).
  * This finds the tracks and lets the learner pick one:
  *  - browsers that can switch tracks themselves (Safari) do it natively;
- *  - all others get that track extracted once to a small MP3 that plays in sync with the (muted) video.
+ *  - all others get that track taken out of the file once, to play in sync with the (muted) video.
  */
 export function useAudioTrack(videoId: string | null, file: File | null) {
   const [tracks, setTracks] = useState<AudioTrackInfo[]>([]);
@@ -34,22 +34,28 @@ export function useAudioTrack(videoId: string | null, file: File | null) {
       return;
     }
     let dead = false;
-    const timer = window.setTimeout(() => {
+    let timer = 0;
+    let tries = 0;
+    const look = () => {
       probeAudioTracks(file)
         .then((t) => {
           probeCache.set(videoId, t);
           if (!dead) setTracks(t);
         })
-        .catch(() => {});
-    }, 800);
+        // a busy phone can fail once: without this the choice would silently never appear
+        .catch(() => {
+          if (!dead && ++tries < 3) timer = window.setTimeout(look, 4000 * tries);
+        });
+    };
+    timer = window.setTimeout(look, 800);
     return () => {
       dead = true;
       window.clearTimeout(timer);
     };
   }, [videoId, file]);
 
-  const def = tracks.length ? defaultTrack(tracks) : 0;
-  const needsExtract = tracks.length > 1 && selected !== null && selected !== def && !nativeSupported();
+  // browsers play the first audio track of a file, whatever the file says is its default
+  const needsExtract = tracks.length > 1 && selected !== null && selected !== 0 && !nativeSupported();
 
   useEffect(() => {
     setFailed(false);
@@ -65,7 +71,7 @@ export function useAudioTrack(videoId: string | null, file: File | null) {
         let blob = await loadAudio(videoId, selected);
         if (!blob) {
           setProgress(0);
-          blob = await extractTrackToMp3(file, selected, (r) => !ctl.signal.aborted && setProgress(r), ctl.signal);
+          blob = await extractTrack(file, selected, (r) => !ctl.signal.aborted && setProgress(r), ctl.signal);
           if (ctl.signal.aborted) return;
           void saveAudio(videoId, selected, blob);
         }
@@ -98,7 +104,7 @@ export function useAudioTrack(videoId: string | null, file: File | null) {
   return {
     tracks,
     /** What is playing now. */
-    current: selected ?? def,
+    current: selected ?? 0,
     select,
     audioUrl,
     /** For browsers that switch natively. */

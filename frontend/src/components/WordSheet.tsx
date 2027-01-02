@@ -1,10 +1,12 @@
 import type { TranscriptItem } from "../types";
+import { useEffect, useRef, useState } from "react";
 import { useBookmarks } from "../contexts/BookmarkContext";
 import { useI18n } from "../contexts/I18nContext";
 import { speak, ttsSupported } from "../tts";
 import { useWordInfo } from "../useWordInfo";
 import { Sheet } from "../ui/kit";
 import Icon from "../ui/Icon";
+import { splitWords, unspaced } from "../utils";
 import type { WordTap } from "./Feed";
 
 interface Props {
@@ -16,15 +18,48 @@ interface Props {
   videoId: string;
   /** "pill" is the small card used in full screen. */
   variant: "sheet" | "pill";
+  /** The subtitle was heard wrong: keep what the person typed. */
+  onEdit: (line: number, text: string) => void;
+  /** The pill's pencil: typing needs the upright screen, with room for the keyboard. */
+  onFix: () => void;
+  /** Open with the editor already showing. */
+  fixNow?: boolean;
   onClose: () => void;
 }
 
-export default function WordSheet({ tap, item, sentenceTranslation, targetLang, sourceLang, videoId, variant, onClose }: Props) {
+export default function WordSheet({ tap, item, sentenceTranslation, targetLang, sourceLang, videoId, variant, onEdit, onFix, fixNow, onClose }: Props) {
   const { t } = useI18n();
   const { addBookmark, removeBookmark, isBookmarked } = useBookmarks();
   const { result, wordError, sentTr, sentError, defs } = useWordInfo(tap.word, item.text, sentenceTranslation, targetLang, sourceLang);
   const saved = isBookmarked(tap.word, videoId);
   const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+  const [draft, setDraft] = useState<string | null>(fixNow ? item.text : null);
+  const at = useRef(`${tap.line}:${tap.index}`);
+  useEffect(() => {
+    if (at.current === `${tap.line}:${tap.index}`) return;
+    at.current = `${tap.line}:${tap.index}`;
+    setDraft(null);
+  }, [tap.line, tap.index]);
+
+  const saveLine = () => {
+    const text = (draft ?? "").replace(/\s+/g, " ").trim();
+    if (text && text !== item.text) onEdit(tap.line, text);
+    setDraft(null);
+  };
+  const pencil = (
+    <button type="button" className="ib pen" onClick={() => (variant === "pill" ? onFix() : setDraft(item.text))} aria-label={t.fixLine} title={t.fixLine}>
+      <Icon name="pencil" size={17} />
+    </button>
+  );
+  const editor = (
+    <div className="fix">
+      <textarea value={draft ?? ""} dir="auto" rows={3} autoFocus aria-label={t.fixLine} onChange={(e) => setDraft(e.target.value)} />
+      <div className="two">
+        <button type="button" className="black" onClick={saveLine} disabled={!draft?.trim()}>{t.editSave}</button>
+        <button type="button" className="soft" onClick={() => setDraft(null)}>{t.libCancel}</button>
+      </div>
+    </div>
+  );
 
   const toggleSave = () => {
     if (saved) return removeBookmark(tap.word, videoId);
@@ -61,6 +96,7 @@ export default function WordSheet({ tap, item, sentenceTranslation, targetLang, 
         <span dir="auto">{meaning}</span>
         {speakButton}
         {save}
+        {pencil}
         <button type="button" className="ib" onClick={onClose} aria-label={t.close}>
           <Icon name="x" size={18} />
         </button>
@@ -87,14 +123,21 @@ export default function WordSheet({ tap, item, sentenceTranslation, targetLang, 
           ))}
         </div>
       )}
-      <div className="bubble">
-        <div className="en" dir="auto">
-          {item.text.split(/\s+/).filter(Boolean).map((w, i) => (
-            <span key={i}>{i === tap.index ? <mark>{w}</mark> : w} </span>
-          ))}
+      {draft !== null ? (
+        editor
+      ) : (
+        <div className="bubble">
+          <div className="en" dir="auto">
+            {splitWords(item.text).map((w, i) => (
+              <span key={i}>{i === tap.index ? <mark>{w}</mark> : w}{unspaced(w) ? "" : " "}</span>
+            ))}
+          </div>
+          {targetLang !== sourceLang && (
+            <div className="tr" dir="auto">{sentTr ?? (sentError ? (offline ? t.offlineSentence : t.translationError) : t.translating)}</div>
+          )}
+          {pencil}
         </div>
-        <div className="tr" dir="auto">{sentTr ?? (sentError ? (offline ? t.offlineSentence : t.translationError) : t.translating)}</div>
-      </div>
+      )}
       {save}
     </Sheet>
   );

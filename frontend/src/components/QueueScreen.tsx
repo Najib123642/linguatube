@@ -1,11 +1,10 @@
 import type { Job } from "../jobs";
 import { clearFinished, moveUp, removeJob, retryJob, stopJob } from "../jobs";
 import type { LibraryEntry } from "../library";
-import { langName } from "../languages";
 import { useI18n } from "../contexts/I18nContext";
 import { Line, Switch, fill, useNum } from "../ui/kit";
 import Icon from "../ui/Icon";
-import { errorText, runningText } from "./jobText";
+import { errorText, runningText, barPercent, spokenName } from "./jobText";
 
 interface Props {
   jobs: Job[];
@@ -46,12 +45,12 @@ export default function QueueScreen({ jobs, library, awake, onAwake, onBack, onA
           <b dir="auto">{j.title}</b>
           <small className={j.status === "error" ? "bad" : ""}>
             {status}
-            {j.lang !== "en" && <> · <bdi>{langName(j.lang)}</bdi></>}
+            {j.lang !== "en" && <> · <bdi>{spokenName(t, j.lang)}</bdi></>}
           </small>
           {j.status === "error" && j.detail && j.error !== "net" && j.error !== "pick-track" && <small className="detail" dir="ltr">{j.detail}</small>}
           {j.status === "running" && (
-            <i className="bar2" role="progressbar" aria-valuenow={Math.round(j.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
-              <u style={{ width: `${Math.round(j.progress * 100)}%` }} />
+            <i className={`bar2${j.phase === "downloading" ? " dl" : ""}`} role="progressbar" aria-valuenow={barPercent(j)} aria-valuemin={0} aria-valuemax={100}>
+              <u style={{ width: `${barPercent(j)}%` }} />
             </i>
           )}
           {j.status === "needs-file" && <button type="button" className="soft" onClick={() => onPickFile(j.id)}>{t.queuePickFile}</button>}

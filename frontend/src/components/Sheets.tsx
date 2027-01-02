@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { TranscriptItem } from "../types";
 import { TRANSLATION_LANGS } from "../types";
 import type { AudioTrackInfo } from "../audio/ffmpegExtract";
-import { langName, langOfTag } from "../languages";
+import { langName, langOfTag, tone, toneOrder } from "../languages";
 import { downloadText } from "../storage";
 import { safeFileName } from "../srt";
 import { formatTime } from "../utils";
@@ -79,18 +79,28 @@ export function AudioSheet({ tracks, current, onSelect, progress, failed, onClos
   );
 }
 
+/** The translation languages as large tiles, each by its own name. */
+export function LangGrid({ value, onSelect, none }: { value: string; onSelect: (code: string) => void; none?: string }) {
+  const { t } = useI18n();
+  const all = [...(none ? [{ code: "", labelNative: none, labelEn: "" }] : []), ...TRANSLATION_LANGS];
+  return (
+    <div className="langgrid" role="radiogroup" aria-label={t.translateTo}>
+      {all.map((l) => (
+        <button type="button" role="radio" aria-checked={value === l.code} key={l.code || "none"} className={value === l.code ? "on" : ""} onClick={() => onSelect(l.code)}>
+          <bdi>{l.labelNative}</bdi>
+          {l.labelEn && l.labelEn !== l.labelNative && <small dir="ltr">{l.labelEn}</small>}
+          {value === l.code && <Icon name="check" size={14} weight={3} />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function LangSheet({ value, onSelect, onClose }: { value: string; onSelect: (code: string) => void; onClose: () => void }) {
   const { t } = useI18n();
   return (
     <Sheet open title={t.translateTo} onClose={onClose}>
-      <div className="radios" role="radiogroup" aria-label={t.translateTo}>
-        {TRANSLATION_LANGS.map((l) => (
-          <button type="button" role="radio" aria-checked={value === l.code} key={l.code} className={`radio${value === l.code ? " on" : ""}`} onClick={() => onSelect(l.code)}>
-            <i />
-            <bdi>{l.labelNative}</bdi>
-          </button>
-        ))}
-      </div>
+      <LangGrid value={value} onSelect={onSelect} />
     </Sheet>
   );
 }
@@ -214,7 +224,8 @@ export function TextSheet({ transcript, translations, targetLang, sourceLang, fi
 }) {
   const { t } = useI18n();
   const num = useNum();
-  const same = targetLang === sourceLang;
+  const same = targetLang === sourceLang && !transcript.some((x) => x.lang && x.lang !== targetLang);
+  const order = toneOrder(transcript);
   const [mode, setMode] = useState<Mode>(same ? "src" : "both");
   const [copied, setCopied] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -273,14 +284,14 @@ export function TextSheet({ transcript, translations, targetLang, sourceLang, fi
             type="button"
             key={i}
             data-t={i}
-            className={i === current ? "cur" : ""}
+            className={`${i === current ? "cur" : ""}${tone(order, item.lang)}`}
             onClick={() => {
               touched.current = 0;
               onLine(i);
             }}
           >
             {mode !== "tr" && <span dir="auto">{item.text}</span>}
-            {mode !== "src" && translations[i] && <span className="tr" dir="auto">{translations[i]}</span>}
+            {mode !== "src" && translations[i] && item.lang !== targetLang && <span className="tr" dir="auto">{translations[i]}</span>}
           </button>
         ))}
       </div>

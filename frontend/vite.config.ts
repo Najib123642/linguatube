@@ -6,7 +6,7 @@ import react from "@vitejs/plugin-react";
 const pages: Record<string, string> = { main: "index.html" };
 if (process.env.VITE_ANDROID !== "1") pages.download = "download/index.html";
 
-// The website brings the English speech models with it (the same list as HOSTED in src/models.ts), so
+// The website brings these speech models with it (the same list as HOSTED in src/models.ts), so
 // nobody has to fetch one by hand. Done when Vercel builds the site; the Android app has its own way.
 function hostModels(): Plugin {
   const files = ["config.json", "generation_config.json", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json",
@@ -16,7 +16,7 @@ function hostModels(): Plugin {
     apply: "build",
     async closeBundle() {
       if (process.env.VITE_ANDROID === "1" || !(process.env.VERCEL || process.env.HOST_MODELS)) return;
-      for (const model of ["Xenova/whisper-tiny.en", "Xenova/whisper-base.en"]) {
+      for (const model of ["Xenova/whisper-tiny.en", "Xenova/whisper-base.en", "Xenova/whisper-base"]) {
         const dir = `dist/models/${model}`;
         try {
           await mkdir(`${dir}/onnx`, { recursive: true });

@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import "./App.css";
-import { extractVideoId, findActiveWord, formatTime } from "./utils";
+import { cleanWord, extractVideoId, findActiveWord, formatTime, splitWords } from "./utils";
+import { detects, mainLang, toneOrder } from "./languages";
 import { fetchTranscript, translateWord, TranscriptError } from "./api";
 import { parseTranscriptText, spreadLines } from "./subtitles";
 import { toSrt, safeFileName } from "./srt";
@@ -28,7 +29,7 @@ import Icon, { type IconName } from "./ui/Icon";
 import VideoPlayer from "./components/VideoPlayer";
 import LocalPlayer from "./components/LocalPlayer";
 import PlayScreen from "./components/PlayScreen";
-import Feed, { type WordTap } from "./components/Feed";
+import Feed, { Listening, type WordTap } from "./components/Feed";
 import Dictation from "./components/Dictation";
 import WordSheet from "./components/WordSheet";
 import LibraryScreen from "./components/LibraryScreen";
@@ -36,11 +37,11 @@ import QueueScreen from "./components/QueueScreen";
 import PracticeScreen from "./components/PracticeScreen";
 import SettingsScreen from "./components/SettingsScreen";
 import { AddSheet, AudioSheet, ImportSheet, LangSheet, LineSheet, LinkSheet, SyncSheet, TextSheet } from "./components/Sheets";
-import { errorText as jobError, runningText } from "./components/jobText";
+import { errorText as jobError, runningText, barPercent } from "./components/jobText";
 import { CompareSheet, MakeSheet, RelineSheet, type MakeChoice } from "./components/MakeSheet";
 import { changedLines, dropPrevious, loadPrevious, savePrevious } from "./redo";
 import InstallPrompt from "./components/InstallPrompt";
-import { UpdateBanner } from "./components/AppUpdate";
+import { UpdateBanner, UpdatePrompt } from "./components/AppUpdate";
 import { startUpdates } from "./updates";
 import Onboarding from "./components/Onboarding";
 
@@ -74,6 +75,7 @@ function App() {
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [wordTap, setWordTap] = useState<WordTap | null>(null);
+  const [fixing, setFixing] = useState(false); // the word box opens ready for typing
   const [query, setQuery] = useState<string | null>(null);
   const [linkError, setLinkError] = useState("");
   const [homeUrl, setHomeUrl] = useState("");
@@ -515,6 +517,17 @@ function App() {
     applyTranscript(items);
   }, [applyTranscript]);
 
+  // corrected from the word box: the box stays on the word at that place in the new text
+  const correctLine = useCallback((index: number, text: string) => {
+    editLine(index, text);
+    setWordTap((tap) => {
+      if (!tap || tap.line !== index) return tap;
+      const words = splitWords(text);
+      const at = Math.max(0, Math.min(tap.index, words.length - 1));
+      return { word: cleanWord(words[at] ?? "") || tap.word, line: index, index: at };
+    });
+  }, [editLine]);
+
   // Make line `index` start at the playing position; with `shiftRest` every later line moves too.
   const setLineTime = useCallback((index: number, shiftRest: boolean) => {
     const items = transcriptRef.current.map((x) => ({ ...x }));
@@ -739,6 +752,7 @@ function App() {
   const openWord = useCallback((tap: WordTap) => {
     resumeRef.current = resumeRef.current || playingRef.current;
     playerRef.current?.pause();
+    setFixing(false);
     setWordTap(tap);
   }, []);
   const closeWord = useCallback(() => {
@@ -771,12 +785,15 @@ function App() {
     playerRef.current?.play();
   }, []);
 
-  const subLang = videoId ? loadSubLang(videoId) : "en";
+  // "automatic" and "two languages" are answered by what was actually heard
+  const chosenLang = videoId ? loadSubLang(videoId) : "en";
+  const subLang = detects(chosenLang) ? mainLang(transcript) ?? "en" : chosenLang;
   const saveMissed = useCallback((word: string, line: number) => {
     const id = videoIdRef.current;
     const item = transcriptRef.current[line];
     if (!id || !item || isBookmarked(word, id)) return;
-    void translateWord(word, targetLang, loadSubLang(id))
+    const chosen = loadSubLang(id);
+    void translateWord(word, targetLang, item.lang ?? (detects(chosen) ? mainLang(transcriptRef.current) ?? "en" : chosen))
       .then((r) => addBookmark({ word, translation: r.translated, targetLang, videoId: id, videoTime: item.start, timestamp: Date.now(), sentence: item.text }))
       .catch(() => {});
   }, [addBookmark, isBookmarked, targetLang]);
@@ -852,14 +869,20 @@ function App() {
 
   const titles = useMemo(() => Object.fromEntries(library.map((e) => [e.id, e.title])) as Record<string, string>, [library]);
   const title = videoId ? titles[videoId] ?? (isLocalId(videoId) ? localNameFromId(videoId) : "YouTube") : t.appName;
-  const needTr = (showTr && targetLang !== subLang) || sheet?.type === "text";
+  const otherLang = targetLang !== subLang || transcript.some((x) => x.lang && x.lang !== targetLang);
+  const needTr = (showTr && otherLang) || sheet?.type === "text";
   const lineTranslations = useLineTranslations(videoId, transcript, targetLang, needTr);
-  const showLineTr = showTr && targetLang !== subLang;
+  const showLineTr = showTr && otherLang;
+  // a line already in the reader's language needs no translation under it
+  const shownTranslations = useMemo(
+    () => lineTranslations.map((x, i) => (transcript[i]?.lang === targetLang ? "" : x)),
+    [lineTranslations, transcript, targetLang],
+  );
   const saved = useMemo(() => new Set(bookmarks.map((b) => b.word.toLowerCase())), [bookmarks]);
 
   const current = lineAt(currentTime);
   const line = current >= 0 ? transcript[current] ?? null : null;
-  const word = line ? findActiveWord(line.text.split(/\s+/).filter(Boolean).length, line.start, line.duration, currentTime, syncOffset) : -1;
+  const word = line ? findActiveWord(splitWords(line.text).length, line.start, line.duration, currentTime, syncOffset) : -1;
   const hasText = transcript.length > 0;
   const previous = useMemo(() => (videoId ? loadPrevious(videoId) : null), [videoId, transcript, sheet]);
   const differences = useMemo(() => (previous ? changedLines(previous, transcript) : []), [previous, transcript]);
@@ -892,7 +915,7 @@ function App() {
     <div className="status" role="status">
       <span>{myJob.status === "queued" ? t.queueWaiting : runningText(t, myJob, num)}</span>
       <button type="button" className="soft" onClick={() => stopJob(myJob.id)}>{t.stop}</button>
-      {myJob.status === "running" && <i className="bar2"><u style={{ width: `${Math.round(myJob.progress * 100)}%` }} /></i>}
+      {myJob.status === "running" && <i className={`bar2${myJob.phase === "downloading" ? " dl" : ""}`}><u style={{ width: `${barPercent(myJob)}%` }} /></i>}
     </div>
   ) : partial && localUrl && partial.doneUntil < partial.total - 1 ? (
     <div className="status" role="status">
@@ -975,7 +998,7 @@ function App() {
           <Feed
             key={videoId}
             transcript={transcript}
-            translations={lineTranslations}
+            translations={shownTranslations}
             showTranslation={showLineTr}
             current={current}
             word={word}
@@ -986,6 +1009,8 @@ function App() {
             onLine={goToLine}
             onFullText={() => setSheet({ type: "text" })}
             status={status}
+            live={myJob?.status === "running"}
+            playing={isPlaying}
           />
         ) : (
           <div className="feed">
@@ -1004,7 +1029,10 @@ function App() {
           <p className="empty" role="status">{t.loadingTranscript}</p>
         ) : localUrl ? (
           busy ? (
-            status
+            <>
+              {status}
+              {myJob!.status === "running" && <Listening />}
+            </>
           ) : (
             <>
               <p className={`empty${failed ? " bad" : ""}`} role={failed ? "alert" : undefined}>
@@ -1040,8 +1068,14 @@ function App() {
     item: transcript[wordTap.line],
     sentenceTranslation: lineTranslations[wordTap.line] || undefined,
     targetLang,
-    sourceLang: subLang,
+    sourceLang: transcript[wordTap.line].lang ?? subLang,
     videoId,
+    onEdit: correctLine,
+    onFix: () => {
+      setFixing(true);
+      exitFull();
+    },
+    fixNow: fixing,
     onClose: closeWord,
   };
 
@@ -1110,7 +1144,7 @@ function App() {
             line={line}
             lineIndex={current}
             word={word}
-            translation={showLineTr ? lineTranslations[current] : undefined}
+            translation={showLineTr ? shownTranslations[current] : undefined}
             saved={saved}
             tracks={localUrl ? audio.tracks : []}
             track={audio.current}
@@ -1129,6 +1163,8 @@ function App() {
             onAdd={openSheet("add")}
             onAudio={openSheet("audio")}
             onWord={openWord}
+            onCloseWord={closeWord}
+            tones={toneOrder(transcript)}
             wordPill={full && wordProps ? <WordSheet {...wordProps} variant="pill" /> : null}
           >
             {body}
@@ -1285,7 +1321,7 @@ function App() {
         <RelineSheet
           item={transcript[sheet.index]}
           file={localFile}
-          lang={subLang}
+          lang={transcript[sheet.index].lang ?? subLang}
           track={loadSubTrack(videoId)}
           used={jobs.find((j) => j.id === videoId)?.model}
           settings={settings}
@@ -1334,6 +1370,8 @@ function App() {
         />
       )}
       {!full && wordProps && <WordSheet {...wordProps} variant="sheet" />}
+      {/* not on top of something the person is in the middle of */}
+      <UpdatePrompt hold={full || !!sheet || !!wordTap} />
 
       <div className={`toast${toast ? " on" : ""}`} role="status">{toast}</div>
     </div>
